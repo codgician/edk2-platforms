@@ -30,7 +30,7 @@ SwapBytes32 (
 UINT16
 EFIAPI
 ReadUnaligned16 (
-  IN CONST UINT16  *Buffer
+  IN CONST VOID    *Buffer
   )
 {
   CONST volatile UINT8  *Bytes = (CONST volatile UINT8 *)Buffer;
@@ -41,27 +41,27 @@ ReadUnaligned16 (
 UINT32
 EFIAPI
 ReadUnaligned32 (
-  IN CONST UINT32  *Buffer
+  IN CONST VOID    *Buffer
   )
 {
-  return ReadUnaligned16 ((CONST UINT16 *)Buffer) |
+  return ReadUnaligned16 (Buffer) |
          ((UINT32)ReadUnaligned16 ((CONST UINT16 *)Buffer + 1) << 16);
 }
 
 UINT64
 EFIAPI
 ReadUnaligned64 (
-  IN CONST UINT64  *Buffer
+  IN CONST VOID    *Buffer
   )
 {
-  return ReadUnaligned32 ((CONST UINT32 *)Buffer) |
+  return ReadUnaligned32 (Buffer) |
          ((UINT64)ReadUnaligned32 ((CONST UINT32 *)Buffer + 1) << 32);
 }
 
 UINT16
 EFIAPI
 WriteUnaligned16 (
-  OUT UINT16  *Buffer,
+  OUT VOID    *Buffer,
   IN  UINT16  Value
   )
 {
@@ -75,7 +75,7 @@ WriteUnaligned16 (
 UINT32
 EFIAPI
 WriteUnaligned32 (
-  OUT UINT32  *Buffer,
+  OUT VOID    *Buffer,
   IN  UINT32  Value
   )
 {
@@ -87,7 +87,7 @@ WriteUnaligned32 (
 UINT64
 EFIAPI
 WriteUnaligned64 (
-  OUT UINT64  *Buffer,
+  OUT VOID    *Buffer,
   IN  UINT64  Value
   )
 {

@@ -45,6 +45,7 @@ target_include_directories(sky1_host_flags INTERFACE
   "${EDK_ROOT}/MdePkg/Include"
   "${EDK_ROOT}/MdePkg/Include/AArch64"
   "${EDK_ROOT}/ArmPkg/Include"
+  "${EDK_ROOT}/UefiCpuPkg/Include"
   "${EDK_ROOT}/MdeModulePkg/Include"
   "${EDK_ROOT}/SecurityPkg/Include"
   "${EDK_ROOT}/CryptoPkg/Include"

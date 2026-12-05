@@ -13,4 +13,7 @@
 
 #include <Uefi.h>
 
+// AutoGen.h declares the module GUID; PerformanceLib macros reference it.
+extern EFI_GUID  gEfiCallerIdGuid;
+
 #endif
