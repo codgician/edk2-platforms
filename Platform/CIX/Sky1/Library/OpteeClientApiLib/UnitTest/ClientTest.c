@@ -163,6 +163,61 @@ STATIC VOID RpcConversation (ARM_SMC_ARGS *Args) {
   mRpcStep++;
 }
 
+//
+// OP-TEE opening a TA that is not loaded: it asks for the image with LOAD_TA,
+// then reports the TA's create result. TARGET_DEAD from the TEE is a TA that
+// panicked during create; the core has destroyed that instance.
+//
+STATIC OPTEE_MSG_ARG *mOpenArgument;
+STATIC UINT32 mOpenSecureResult;
+
+STATIC EFI_STATUS TaImage (CONST EFI_GUID *Guid, VOID **Image, UINTN *Size) {
+  *Size = 16;
+  *Image = AllocatePool (*Size);
+  assert (*Image != NULL);
+  SetMem (*Image, *Size, 0x3c);
+  return EFI_SUCCESS;
+}
+
+STATIC VOID LoadingOpen (ARM_SMC_ARGS *Args) {
+  STATIC CONST UINT8 Uuid[] = {0xbc,0x50,0xd9,0x71,0xd4,0xc9,0x42,0xc4,0x82,0xcb,0x34,0x3f,0xb7,0xf3,0x78,0x96};
+  mSmcCalls++;
+  switch (mRpcStep++) {
+    case 0:
+      assert (Args->Arg0 == OPTEE_SMC_CALL_WITH_ARG);
+      mOpenArgument = (VOID *)(UINTN)(((UINT64)Args->Arg1 << 32) | (UINT32)Args->Arg2);
+      assert (mOpenArgument->Cmd == OPTEE_MSG_CMD_OPEN_SESSION);
+      Args->Arg0 = OPTEE_SMC_RETURN_RPC_PREFIX | OPTEE_SMC_RPC_FUNC_ALLOC;
+      Args->Arg1 = OPTEE_MSG_ARG_SIZE (2);
+      break;
+    case 1:
+      assert (Args->Arg0 == OPTEE_SMC_RETURN_FROM_RPC);
+      mRpcArgument = (VOID *)(UINTN)(((UINT64)Args->Arg1 << 32) | (UINT32)Args->Arg2);
+      assert (OpteeShmIsOwned ((UINTN)mRpcArgument, OPTEE_MSG_ARG_SIZE (2), OPTEE_SHM_RPC_ARG));
+      ZeroMem (mRpcArgument, OPTEE_MSG_ARG_SIZE (2));
+      mRpcArgument->Cmd = OPTEE_RPC_CMD_LOAD_TA;
+      mRpcArgument->NumParams = 2;
+      mRpcArgument->Params[0].Attr = OPTEE_MSG_ATTR_TYPE_VALUE_INPUT;
+      CopyMem (&mRpcArgument->Params[0].U.Value, Uuid, sizeof (Uuid));
+      mRpcArgument->Params[1].Attr = OPTEE_MSG_ATTR_TYPE_TMEM_OUTPUT;
+      Args->Arg0 = OPTEE_SMC_RETURN_RPC_PREFIX | OPTEE_SMC_RPC_FUNC_CMD;
+      break;
+    case 2:
+      // The image size query was served from the firmware volume.
+      assert (Args->Arg0 == OPTEE_SMC_RETURN_FROM_RPC);
+      assert (mRpcArgument->Ret == TEEC_SUCCESS && mRpcArgument->Params[1].U.Tmem.Size == 16);
+      Args->Arg0 = OPTEE_SMC_RETURN_RPC_PREFIX | OPTEE_SMC_RPC_FUNC_FREE;
+      break;
+    default:
+      assert (Args->Arg0 == OPTEE_SMC_RETURN_FROM_RPC);
+      mOpenArgument->Ret = mOpenSecureResult;
+      mOpenArgument->RetOrigin = (mOpenSecureResult == TEEC_SUCCESS) ? TEEC_ORIGIN_TRUSTED_APP : TEEC_ORIGIN_TEE;
+      mOpenArgument->Session = 19;
+      Args->Arg0 = OPTEE_SMC_RETURN_OK;
+      break;
+  }
+}
+
 STATIC VOID EndlessRpc (ARM_SMC_ARGS *Args) {
   mSmcCalls++;
   if (mSmcCalls == 1) {
@@ -259,6 +314,28 @@ int main (int Argc, char **Argv) {
     mMutation = 0;
     assert (TEEC_OpenSession (&Ctx, &Session, &Uuid, TEEC_LOGIN_PUBLIC, NULL, NULL, NULL) == TEEC_SUCCESS);
     assert (Session.ctx == &Ctx && Session.session_id == 19);
+    assert (OpteeClientCloseSession (&Session) == TEEC_SUCCESS);
+  } else if (strcmp (Argv[1], "open_reload") == 0) {
+    // A TA that died during create leaves the client usable, and the next
+    // open loads the image from the firmware volume again.
+    TEEC_Context Ctx = { 1 }; TEEC_Session Session = { NULL, 0 }; UINT32 Origin = 0;
+    TEEC_UUID Uuid = {0xbc50d971,0xd4c9,0x42c4,{0x82,0xcb,0x34,0x3f,0xb7,0xf3,0x78,0x96}};
+    OPTEE_CLIENT_DIAGNOSTICS Diag;
+    TestSmcHook = LoadingOpen; TestFvHook = TaImage;
+    mOpenSecureResult = TEEC_ERROR_TARGET_DEAD;
+    assert (TEEC_OpenSession (&Ctx, &Session, &Uuid, TEEC_LOGIN_PUBLIC, NULL, NULL, &Origin) == TEEC_ERROR_TARGET_DEAD);
+    assert (Origin == TEEC_ORIGIN_TEE);
+    TestExpectDiagnostic ("secure result", TEEC_ERROR_TARGET_DEAD, TEEC_ERROR_TARGET_DEAD);
+    assert (Session.ctx == NULL && Session.session_id == 0);
+    assert (TestFvCalls == 1 && mSmcCalls == 4);
+    OpteeClientGetDiagnostics (&Diag);
+    assert (!Diag.Broken);
+    mRpcStep = 0; mOpenSecureResult = TEEC_SUCCESS;
+    assert (TEEC_OpenSession (&Ctx, &Session, &Uuid, TEEC_LOGIN_PUBLIC, NULL, NULL, &Origin) == TEEC_SUCCESS);
+    assert (Origin == TEEC_ORIGIN_TRUSTED_APP && TestDiagnosticCount == 0);
+    assert (Session.ctx == &Ctx && Session.session_id == 19);
+    assert (TestFvCalls == 2 && mSmcCalls == 8);
+    TestSmcHook = Respond; mResponseResult = TEEC_SUCCESS;
     assert (OpteeClientCloseSession (&Session) == TEEC_SUCCESS);
   } else if (strcmp (Argv[1], "open_rejected") == 0) {
     TEEC_Context Ctx = { 1 }; TEEC_Session Session = { NULL, 0 };

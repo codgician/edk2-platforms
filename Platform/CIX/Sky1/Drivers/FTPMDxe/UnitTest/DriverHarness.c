@@ -26,6 +26,7 @@ EFI_STATUS                   TestAcpiLocateResult;
 EFI_STATUS                   TestAcpiInstallResult;
 BOOLEAN                      TestAcpiCopyHidden;
 UINTN                        TestAcpiUninstalls;
+CHAR8                        TestStatusVariable[256];
 STATIC EFI_SYSTEM_TABLE      mSystemTable;
 EFI_SYSTEM_TABLE             *gST = &mSystemTable;
 STATIC EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL mConOut;
@@ -60,6 +61,12 @@ UINT32                   TestLastDiagnosticFailures;
 EFI_STATUS               TestEventResult;
 UINTN                    TestEventFailCall;
 UINTN                    TestEventCalls;
+TEEC_Result              TestOpenScript[TEST_OPEN_SCRIPT_MAX];
+UINT32                   TestOpenScriptOrigin[TEST_OPEN_SCRIPT_MAX];
+UINTN                    TestOpenScriptLength;
+UINTN                    TestOpenCalls;
+UINTN                    TestStallCalls;
+UINTN                    TestStalledMicroseconds;
 BOOLEAN                  TestSerialOnly;
 UINTN                    TestInvocations;
 EFI_STATUS               TestInstallResult;
@@ -130,6 +137,8 @@ MockSetVariable (
   TestLastDiagnosticCommands = mCommands;
   TestLastDiagnosticFailures = mFailures;
   TestVariableWrites++;
+  memcpy (TestStatusVariable, Data, Size);
+  TestStatusVariable[Size] = 0;
   return EFI_SUCCESS;
 }
 
@@ -366,14 +375,40 @@ TEEC_OpenSession (
   uint32_t         *Origin
   )
 {
+  TEEC_Result  Result;
+
   TestRequire (!TestAtEbs);
-  *Origin = TEEC_ORIGIN_TRUSTED_APP;
-  if (TestOpenResult == TEEC_SUCCESS) {
+  // Every attempt, retries included, precedes publication and any command.
+  TestRequire (TestProtocol == NULL && TestInvocations == 0 && mCommands == 0);
+  TestRequire (Destination == (CONST TEEC_UUID *)&gOpteeFtpmTaGuid && Operation == NULL);
+  TestRequire (Session->session_id == 0);
+  if (TestOpenScriptLength != 0) {
+    TestRequire (TestOpenCalls < TestOpenScriptLength);
+    Result  = TestOpenScript[TestOpenCalls];
+    *Origin = TestOpenScriptOrigin[TestOpenCalls];
+  } else {
+    Result  = TestOpenResult;
+    *Origin = TEEC_ORIGIN_TRUSTED_APP;
+  }
+
+  TestOpenCalls++;
+  if (Result == TEEC_SUCCESS) {
     Session->session_id = 7;
     Session->ctx        = Context;
   }
 
-  return TestOpenResult;
+  return Result;
+}
+
+STATIC EFI_STATUS EFIAPI
+MockStall (
+  UINTN  Microseconds
+  )
+{
+  TestRequire (!InEbsPath ());
+  TestStallCalls++;
+  TestStalledMicroseconds += Microseconds;
+  return EFI_SUCCESS;
 }
 
 TEEC_Result
@@ -597,6 +632,16 @@ TestReset (
   mBootServices.InstallMultipleProtocolInterfaces = MockInstall;
   mRuntimeServices.SetVariable                    = MockSetVariable;
   mBootServices.LocateProtocol                    = MockLocateProtocol;
+  mBootServices.Stall                             = MockStall;
+  mOpenAttempts                = 0;
+  memset (mOpenResults, 0, sizeof (mOpenResults));
+  memset (mOpenOrigins, 0, sizeof (mOpenOrigins));
+  mPublishStatus               = EFI_SUCCESS;
+  mStartFailureWarned          = FALSE;
+  TestOpenScriptLength         = 0;
+  TestOpenCalls                = 0;
+  TestStallCalls               = 0;
+  TestStalledMicroseconds      = 0;
   mAcpiStatus                  = NULL;
   mAcpiStatusAttempted         = FALSE;
   mAcpiStatusBusy              = FALSE;

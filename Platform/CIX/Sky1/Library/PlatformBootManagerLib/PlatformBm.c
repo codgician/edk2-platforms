@@ -35,17 +35,25 @@
 #include <Guid/NonDiscoverableDevice.h>
 #include <Guid/TtyTerm.h>
 #include <Guid/SerialPortLibVendor.h>
+#include <Guid/TpmInstance.h>
 #include <Library/CixPostCodeLib.h>
 #include <Library/Tcg2PhysicalPresenceLib.h>
 #include <Library/Tpm2CommandLib.h>
+#include <Library/Tpm2DeviceLib.h>
 #include <Library/TpmPlatformHierarchyLib.h>
 #include <Library/PrintLib.h>
 #include <Library/SerialPortLib.h>
+#include <Protocol/FTPMInitProtocol.h>
 #include <Protocol/SerialIo.h>
 #include <Protocol/Tcg2Protocol.h>
 #include <PlatformSetupVar.h>
 #include "PlatformBm.h"
 #include "TpmBootCap.h"
+
+//
+// How long a failed-TPM warning stays up before boot continues.
+//
+#define PLATFORM_TPM_WARNING_STALL_US  (5 * 1000 * 1000)
 
 #define DP_NODE_LEN(Type)  { (UINT8)sizeof (Type), (UINT8)(sizeof (Type) >> 8) }
 
@@ -828,20 +836,17 @@ PlatformSignalEndOfDxe (
   }
 }
 
-/** Emit a RELEASE-visible, non-secret decision before changing boot policy. **/
+/** Write ASCII text to the serial port and to every console in the splitter. **/
 STATIC
 VOID
-PlatformTpmStatus (
-  IN CONST CHAR8  *Message,
-  IN EFI_STATUS   Status
+PlatformTpmOutput (
+  IN CONST CHAR8  *Text,
+  IN UINTN        Length
   )
 {
-  CHAR8   Text[192];
   CHAR16  Console[192];
-  UINTN   Length;
   UINTN   Index;
 
-  Length = AsciiSPrint (Text, sizeof (Text), "TPM BootGate: %a (%r)\r\n", Message, Status);
   SerialPortWrite ((UINT8 *)Text, Length);
   if ((gST != NULL) && (gST->ConOut != NULL)) {
     for (Index = 0; Index <= Length; Index++) {
@@ -850,6 +855,111 @@ PlatformTpmStatus (
 
     gST->ConOut->OutputString (gST->ConOut, Console);
   }
+}
+
+/** Emit a RELEASE-visible, non-secret decision before changing boot policy. **/
+STATIC
+VOID
+PlatformTpmStatus (
+  IN CONST CHAR8  *Message,
+  IN EFI_STATUS   Status
+  )
+{
+  CHAR8  Text[192];
+  UINTN  Length;
+
+  Length = AsciiSPrint (Text, sizeof (Text), "TPM BootGate: %a (%r)\r\n", Message, Status);
+  PlatformTpmOutput (Text, Length);
+}
+
+/** One formatted line of the failed-TPM warning. **/
+STATIC
+VOID
+EFIAPI
+PlatformTpmWarning (
+  IN CONST CHAR8  *Format,
+  ...
+  )
+{
+  CHAR8    Text[192];
+  UINTN    Length;
+  VA_LIST  Marker;
+
+  VA_START (Marker, Format);
+  Length = AsciiVSPrint (Text, sizeof (Text), Format, Marker);
+  VA_END (Marker);
+  PlatformTpmOutput (Text, Length);
+}
+
+STATIC
+CONST CHAR8 *
+PlatformTeeOriginName (
+  IN UINT32  Origin
+  )
+{
+  switch (Origin) {
+    case TEEC_ORIGIN_API:
+      return "OP-TEE client";
+    case TEEC_ORIGIN_COMMS:
+      return "OP-TEE transport";
+    case TEEC_ORIGIN_TEE:
+      return "OP-TEE core";
+    case TEEC_ORIGIN_TRUSTED_APP:
+      return "fTPM trusted application";
+    default:
+      return "unknown";
+  }
+}
+
+/**
+  Tell every local console that the configured firmware TPM is not measuring
+  this boot, with the start-up error FTPMDxe recorded, then pause so that it
+  can be read. FTPMDxe records in FtpmStatus and OEMF that the user was warned.
+**/
+STATIC
+VOID
+PlatformTpmWarnFailed (
+  VOID
+  )
+{
+  FTPM_INIT_PROTOCOL  *Ftpm;
+  FTPM_START_FAILURE  Failure;
+  EFI_STATUS          Status;
+  INT32               Attribute;
+  BOOLEAN             Colored;
+
+  Attribute = 0;
+  Colored   = (gST->ConOut->Mode != NULL);
+  if (Colored) {
+    Attribute = gST->ConOut->Mode->Attribute;
+    gST->ConOut->SetAttribute (gST->ConOut, EFI_TEXT_ATTR (EFI_LIGHTRED, EFI_BLACK));
+  }
+
+  PlatformTpmWarning ("\r\n*** WARNING: the firmware TPM failed to start. ***\r\n");
+  Status = gBS->LocateProtocol (&gCixFtpmInitProtocolGuid, NULL, (VOID **)&Ftpm);
+  if (EFI_ERROR (Status)) {
+    PlatformTpmWarning ("    The fTPM driver published no status (%r).\r\n", Status);
+  } else if (EFI_ERROR (Ftpm->ReportStartFailure (Ftpm, &Failure))) {
+    PlatformTpmWarning ("    The fTPM started, but the TCG2 measurement service is unavailable.\r\n");
+  } else if (EFI_ERROR (Failure.ClientStatus)) {
+    PlatformTpmWarning ("    The OP-TEE client did not start: %r.\r\n", Failure.ClientStatus);
+  } else {
+    PlatformTpmWarning (
+      "    Error 0x%08x from the %a (origin %u) after %u open attempt(s).\r\n",
+      Failure.OpenResult,
+      PlatformTeeOriginName (Failure.OpenOrigin),
+      Failure.OpenOrigin,
+      Failure.OpenAttempts
+      );
+  }
+
+  PlatformTpmWarning ("    This boot is NOT measured: PCRs and the TPM event log do not describe it.\r\n");
+  PlatformTpmWarning ("    Continuing without a TPM. Details: FtpmStatus variable, ACPI table OEMF.\r\n\r\n");
+  if (Colored) {
+    gST->ConOut->SetAttribute (gST->ConOut, (UINTN)Attribute);
+  }
+
+  gBS->Stall (PLATFORM_TPM_WARNING_STALL_US);
 }
 
 /** Cap PCRs 0-7, or stop rather than release control with unproven PCR state. **/
@@ -928,12 +1038,56 @@ PlatformConnectLocalConsoles (
 }
 
 /**
+  Tcg2 is missing or reports no TPM. Without a configured TPM that is an
+  intentional unmeasured boot. The built-in fTPM is configured whenever it is
+  compiled in and the TPM 2.0 instance is not deselected; then this is a
+  failure, reported on every local console before any third-party code runs.
+
+  @param[in] Tcg2Missing  No Tcg2 protocol exists, so nobody capped the PCRs.
+**/
+STATIC
+VOID
+PlatformTpmUnavailable (
+  IN BOOLEAN  Tcg2Missing
+  )
+{
+  EFI_STATUS  Status;
+
+  // Tcg2Dxe skips measurement for these instances on purpose.
+  if (CompareGuid (PcdGetPtr (PcdTpmInstanceGuid), &gEfiTpmDeviceInstanceNoneGuid) ||
+      CompareGuid (PcdGetPtr (PcdTpmInstanceGuid), &gEfiTpmDeviceInstanceTpm12Guid))
+  {
+    PlatformTpmStatus ("TPM disabled, continuing", EFI_UNSUPPORTED);
+    return;
+  }
+
+  // A discrete TPM may be unfitted: no TPM from the start has no secret to release.
+  if (!FixedPcdGetBool (PcdFTPMSupport)) {
+    PlatformTpmStatus ("TPM absent, continuing", EFI_NOT_FOUND);
+    return;
+  }
+
+  Status = Tpm2RequestUseTpm ();
+  if (Tcg2Missing && !EFI_ERROR (Status)) {
+    // A live transport is a detected TPM: cap it like any other.
+    PlatformTpmStatus ("fTPM live without Tcg2, attempting PCR cap", EFI_NOT_STARTED);
+    PlatformTpmCapOrStop ();
+  } else {
+    PlatformTpmStatus ("configured fTPM failed, boot not measured", EFI_ERROR (Status) ? Status : EFI_NOT_STARTED);
+  }
+
+  PlatformConnectLocalConsoles ();
+  PlatformTpmWarnFailed ();
+}
+
+/**
   Process physical presence and protect platform authorization before BDS can
   dispatch deferred images, PCI option ROMs or any load option.
 
   A detected TPM is never treated as absent: failing to query it caps PCRs.
-  A request that needs confirmation is shown on every built-in console; see
-  PlatformConnectLocalConsoles.
+  A configured fTPM that failed is reported, not treated as absent; see
+  PlatformTpmUnavailable. A request that needs confirmation and the failure
+  warning are shown on every built-in console; see PlatformConnectLocalConsoles.
 **/
 STATIC
 VOID
@@ -947,8 +1101,7 @@ PlatformTpmBootGate (
 
   Status = gBS->LocateProtocol (&gEfiTcg2ProtocolGuid, NULL, (VOID **)&Tcg2);
   if (Status == EFI_NOT_FOUND) {
-    // No TPM from the start: there is no TPM-backed secret to release.
-    PlatformTpmStatus ("TPM absent, continuing", Status);
+    PlatformTpmUnavailable (TRUE);
     return;
   }
 
@@ -965,7 +1118,7 @@ PlatformTpmBootGate (
   }
 
   if (!Capability.TPMPresentFlag) {
-    PlatformTpmStatus ("TPM absent, continuing", EFI_NOT_FOUND);
+    PlatformTpmUnavailable (FALSE);
     return;
   }
 

@@ -65,11 +65,34 @@ EFI_STATUS
   OUT UINT8             *Output
   );
 
+/** Why the firmware TPM did not start; see FTPM_REPORT_START_FAILURE. **/
+typedef struct {
+  EFI_STATUS    ClientStatus;   ///< OP-TEE client initialization.
+  UINT32        OpenResult;     ///< TEEC result of the last OpenSession attempt.
+  UINT32        OpenOrigin;     ///< TEEC origin of OpenResult.
+  UINT32        OpenAttempts;   ///< OpenSession calls; 0 if the client failed.
+} FTPM_START_FAILURE;
+
+/**
+  Describe why the firmware TPM failed to start. A successful call also
+  records, in FtpmStatus and OEMF, that the boot manager warned the user.
+
+  @retval EFI_SUCCESS    The TPM failed to start; Failure is filled.
+  @retval EFI_NOT_FOUND  The TPM session started; Failure is unchanged.
+**/
+typedef
+EFI_STATUS
+(EFIAPI* FTPM_REPORT_START_FAILURE) (
+  IN  FTPM_INIT_PROTOCOL  *this,
+  OUT FTPM_START_FAILURE  *Failure
+  );
+
 struct _FTPM_INIT_PROTOCOL {
-    GET_FTPM_SESSION    GetFTPMSession;
-    FTPM_OPEN_SESSION   FTPMOpenSession;
-    FTPM_GET_STATUS     GetFTPMStatus;
-    FTPM_SUBMIT_COMMAND SubmitCommand;
+    GET_FTPM_SESSION          GetFTPMSession;
+    FTPM_OPEN_SESSION         FTPMOpenSession;
+    FTPM_GET_STATUS           GetFTPMStatus;
+    FTPM_SUBMIT_COMMAND       SubmitCommand;
+    FTPM_REPORT_START_FAILURE ReportStartFailure;
 };
 
 extern EFI_GUID  gCixFtpmInitProtocolGuid;

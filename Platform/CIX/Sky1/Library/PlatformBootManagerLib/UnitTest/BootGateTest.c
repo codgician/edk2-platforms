@@ -17,6 +17,10 @@ extern EFI_GUID gCixAndroidLoaderGuid;
 extern EFI_GUID gCixLinuxBootSelectGuid;
 extern EFI_GUID gUefiShellFileGuid;
 extern EFI_GUID gCixAbselectGuid;
+// Platform policy read by the gate: FixedPcdGetBool (PcdFTPMSupport) and
+// PcdGetPtr (PcdTpmInstanceGuid); see BootGatePcd.h. O6 builds the fTPM in.
+BOOLEAN  TestFtpmSupport = TRUE;
+EFI_GUID TestTpmInstance;
 #include <Protocol/Tcg2Protocol.h>
 #include <Protocol/SerialIo.h>
 #include <Library/Tpm2CommandLib.h>
@@ -55,6 +59,10 @@ GUID (gEfiDevicePathProtocolGuid, 12);
 GUID (gPlatformBootManagerProtocolGuid, 13);
 GUID (gEfiTcg2ProtocolGuid, 14);
 GUID (gEfiSerialIoProtocolGuid, 15);
+GUID (gEfiTpmDeviceInstanceNoneGuid, 16);
+GUID (gEfiTpmDeviceInstanceTpm12Guid, 17);
+GUID (gEfiTpmDeviceInstanceTpm20DtpmGuid, 18);
+GUID (gCixFtpmInitProtocolGuid, 19);
 
 STATIC jmp_buf                         mStop;
 STATIC EFI_STATUS                      mHierarchyStatus;
@@ -62,6 +70,16 @@ STATIC EFI_STATUS                      mDisableStatus;
 STATIC EFI_STATUS                      mCapStatus;
 STATIC EFI_STATUS                      mConsoleStatus;
 STATIC BOOLEAN                         mTpmAbsent;
+STATIC BOOLEAN                         mTpmNotPresent;
+STATIC EFI_STATUS                      mUseTpmStatus;
+STATIC EFI_STATUS                      mFtpmLocateStatus;
+STATIC EFI_STATUS                      mStartFailureStatus;
+STATIC FTPM_START_FAILURE              mStartFailure;
+STATIC UINTN                           mReportCalls;
+STATIC UINTN                           mStallMicroseconds;
+STATIC UINTN                           mAttributes[4];
+STATIC UINTN                           mAttributeCount;
+STATIC EFI_SIMPLE_TEXT_OUTPUT_MODE     mMode;
 STATIC BOOLEAN                         mNeedConfirm;
 STATIC BOOLEAN                         mWrongConsolePath;
 STATIC UINTN                           mPpCount;
@@ -115,8 +133,8 @@ EfiEventGroupSignal (
   mEndOfDxeCount++;
   // A prompt needs the USB controllers that register at EndOfDxe, so it
   // signals EndOfDxe before PP and the lock; other boots lock first.
-  assert_int_equal (mPpCount, (mTpmAbsent || mEarlyCap || mNeedConfirm) ? 0 : 1);
-  assert_int_equal (mProtectCount, (mTpmAbsent || mEarlyCap || mNeedConfirm) ? 0 : 1);
+  assert_int_equal (mPpCount, (mTpmAbsent || mTpmNotPresent || mEarlyCap || mNeedConfirm) ? 0 : 1);
+  assert_int_equal (mProtectCount, (mTpmAbsent || mTpmNotPresent || mEarlyCap || mNeedConfirm) ? 0 : 1);
   if (mEarlyCap || (EFI_ERROR (mHierarchyStatus) && !mNeedConfirm)) {
     assert_int_equal (mCapCount, 8);
   }
@@ -209,12 +227,54 @@ Capability (
   EFI_TCG2_BOOT_SERVICE_CAPABILITY *Cap
   )
 {
-  Cap->TPMPresentFlag = TRUE;
+  Cap->TPMPresentFlag = !mTpmNotPresent;
   return mCapabilityStatus;
 }
 STATIC EFI_TCG2_PROTOCOL mTcg2 = {
   .GetCapability = Capability, .HashLogExtendEvent = Cap
 };
+// FTPMDxe's start-up record, as the boot manager sees it.
+STATIC EFI_STATUS EFIAPI
+ReportStartFailure (
+  FTPM_INIT_PROTOCOL *This,
+  FTPM_START_FAILURE *Failure
+  )
+{
+  mReportCalls++;
+  Trace ('R');
+  if (!EFI_ERROR (mStartFailureStatus)) {
+    *Failure = mStartFailure;
+  }
+  return mStartFailureStatus;
+}
+STATIC FTPM_INIT_PROTOCOL mFtpm = { .ReportStartFailure = ReportStartFailure };
+EFI_STATUS EFIAPI
+Tpm2RequestUseTpm (
+  VOID
+  )
+{
+  return mUseTpmStatus;
+}
+STATIC EFI_STATUS EFIAPI
+Stall (
+  UINTN Microseconds
+  )
+{
+  Trace ('W');
+  mStallMicroseconds += Microseconds;
+  return EFI_SUCCESS;
+}
+STATIC EFI_STATUS EFIAPI
+SetAttribute (
+  EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This,
+  UINTN Attribute
+  )
+{
+  assert_true (mAttributeCount < ARRAY_SIZE (mAttributes));
+  mAttributes[mAttributeCount++] = Attribute;
+  mMode.Attribute                = (INT32)Attribute;
+  return EFI_SUCCESS;
+}
 STATIC EFI_STATUS EFIAPI
 LocateProtocol (
   EFI_GUID *Guid,
@@ -226,6 +286,10 @@ LocateProtocol (
   if (Guid == &gEfiTcg2ProtocolGuid) {
     *Interface = &mTcg2;
     return mTpmAbsent ? EFI_NOT_FOUND : mLocateStatus;
+  }
+  if (Guid == &gCixFtpmInitProtocolGuid) {
+    *Interface = &mFtpm;
+    return mFtpmLocateStatus;
   }
   assert_ptr_equal (Guid, &gPlatformBootManagerProtocolGuid);
   return EFI_NOT_FOUND;
@@ -368,8 +432,8 @@ EfiBootManagerDispatchDeferredImages (
   )
 {
   Trace ('U');
-  assert_int_equal (mPpCount, (mTpmAbsent || mEarlyCap) ? 0 : 1);
-  assert_int_equal (mProtectCount, (mTpmAbsent || mEarlyCap) ? 0 : 1);
+  assert_int_equal (mPpCount, (mTpmAbsent || mTpmNotPresent || mEarlyCap) ? 0 : 1);
+  assert_int_equal (mProtectCount, (mTpmAbsent || mTpmNotPresent || mEarlyCap) ? 0 : 1);
   assert_int_equal (mEndOfDxeCount, 1);
   longjmp (mStop, 1);
 }
@@ -502,6 +566,12 @@ RunScenario (
     mAllocation.pcrSelections[1].pcrSelect[0] = 0x7f;
   }
   mOutput.OutputString = OutputString;
+  mOutput.SetAttribute = SetAttribute;
+  mOutput.Mode         = &mMode;
+  mMode.Attribute      = EFI_TEXT_ATTR (EFI_LIGHTGRAY, EFI_BLACK);
+  mAttributeCount      = 0;
+  mReportCalls         = 0;
+  mStallMicroseconds   = 0;
   mVarCount            = 0;
   mEndOfDxeSignaled               = FALSE;
   ZeroMem (&mBootServices, sizeof (mBootServices));
@@ -515,6 +585,7 @@ RunScenario (
   mBootServices.ConnectController  = ConnectController;
   mBootServices.LocateHandleBuffer = LocateHandleBuffer;
   mBootServices.FreePool           = FreeBuffer;
+  mBootServices.Stall              = Stall;
   gBS                              = &mBootServices;
   gST                              = &mSystemTable;
   if (setjmp (mStop) == 0) {
@@ -584,13 +655,200 @@ AbsentTpm (
   VOID **State
   )
 {
-  mTpmAbsent = TRUE;
+  // A discrete-TPM build without a chip: absent from the start, no warning.
+  TestFtpmSupport = FALSE;
+  mTpmAbsent      = TRUE;
   RunScenario (EFI_SUCCESS, EFI_SUCCESS, EFI_SUCCESS);
   assert_false (mStopped);
   assert_int_equal (mPpCount, 0);
   assert_int_equal (mProtectCount, 0);
   assert_int_equal (SerialLines (), 1);
-  mTpmAbsent = FALSE;
+  assert_string_equal (mSerialText, "TPM BootGate: TPM absent, continuing (Not Found)\r\n");
+  assert_string_equal (mTrace, "EU");
+  assert_int_equal (mReportCalls, 0);
+  assert_int_equal (mStallMicroseconds, 0);
+  mTpmAbsent      = FALSE;
+  TestFtpmSupport = TRUE;
+}
+
+/** O6 defaults: fTPM built in, TPM 2.0 instance selected, Tcg2 missing. **/
+STATIC VOID
+ConfiguredFtpm (
+  VOID
+  )
+{
+  TestFtpmSupport = TRUE;
+  CopyGuid (&TestTpmInstance, &gEfiTpmDeviceInstanceTpm20DtpmGuid);
+  mTpmAbsent                 = TRUE;
+  mTpmNotPresent             = FALSE;
+  mEarlyCap                  = FALSE;
+  mUseTpmStatus              = EFI_DEVICE_ERROR;
+  mFtpmLocateStatus          = EFI_SUCCESS;
+  mStartFailureStatus        = EFI_SUCCESS;
+  mStartFailure.ClientStatus = EFI_SUCCESS;
+  mStartFailure.OpenResult   = TEEC_ERROR_TARGET_DEAD;
+  mStartFailure.OpenOrigin   = TEEC_ORIGIN_TEE;
+  mStartFailure.OpenAttempts = 3;
+}
+
+STATIC VOID
+RestorePolicy (
+  VOID
+  )
+{
+  ZeroMem (&TestTpmInstance, sizeof (TestTpmInstance));
+  mTpmAbsent     = FALSE;
+  mTpmNotPresent = FALSE;
+  mEarlyCap      = FALSE;
+  mUseTpmStatus  = EFI_SUCCESS;
+}
+
+STATIC CONST CHAR8  mWarningHead[] = "\r\n*** WARNING: the firmware TPM failed to start. ***\r\n";
+STATIC CONST CHAR8  mWarningTail[] =
+  "    This boot is NOT measured: PCRs and the TPM event log do not describe it.\r\n"
+  "    Continuing without a TPM. Details: FtpmStatus variable, ACPI table OEMF.\r\n\r\n";
+
+STATIC BOOLEAN
+Registered (
+  CONSOLE_TYPE Type,
+  VOID *Path
+  );
+
+/** The warning reached the console splitter and the serial port, highlighted. **/
+STATIC VOID
+AssertWarned (
+  CONST CHAR8 *Detail
+  )
+{
+  CHAR8  Expected[512];
+
+  snprintf (Expected, sizeof (Expected), "%s%s%s", mWarningHead, Detail, mWarningTail);
+  assert_non_null (strstr (mConsoleText, Expected));
+  assert_non_null (strstr (mSerialText, Expected));
+  assert_int_equal (mAttributeCount, 2);
+  assert_int_equal (mAttributes[0], EFI_TEXT_ATTR (EFI_LIGHTRED, EFI_BLACK));
+  assert_int_equal (mAttributes[1], EFI_TEXT_ATTR (EFI_LIGHTGRAY, EFI_BLACK));
+  assert_true (mStallMicroseconds >= 1000000);
+  // Every built-in console joined before the warning.
+  assert_true (Registered (ConOut, &mSerialConsole));
+  assert_true (Registered (ConOut, &mGopPath));
+}
+
+STATIC VOID
+DisabledTpm (
+  VOID **State
+  )
+{
+  // Deselecting the TPM 2.0 instance is intentional, even with a failed fTPM.
+  STATIC EFI_GUID *CONST Instances[] = { &gEfiTpmDeviceInstanceNoneGuid, &gEfiTpmDeviceInstanceTpm12Guid };
+
+  for (UINTN Index = 0; Index < ARRAY_SIZE (Instances); Index++) {
+    ConfiguredFtpm ();
+    CopyGuid (&TestTpmInstance, Instances[Index]);
+    RunScenario (EFI_SUCCESS, EFI_SUCCESS, EFI_SUCCESS);
+    assert_false (mStopped);
+    assert_string_equal (mSerialText, "TPM BootGate: TPM disabled, continuing (Unsupported)\r\n");
+    assert_string_equal (mConsoleText, mSerialText);
+    assert_string_equal (mTrace, "EU");
+    assert_int_equal (mReportCalls, 0);
+    assert_int_equal (mStallMicroseconds, 0);
+  }
+  RestorePolicy ();
+}
+
+STATIC VOID
+FailedTpmWarns (
+  VOID **State
+  )
+{
+  ConfiguredFtpm ();
+  RunScenario (EFI_SUCCESS, EFI_SUCCESS, EFI_SUCCESS);
+  assert_false (mStopped);
+  // Consoles join, FTPMDxe records the warning, the user gets time to read
+  // it, and only then do deferred images run. No transport: nothing capped.
+  assert_string_equal (mTrace, "EVVVVVVSGKRWU");
+  assert_int_equal (mCapCount, 0);
+  assert_int_equal (mReportCalls, 1);
+  assert_int_equal (mPpCount, 0);
+  assert_non_null (strstr (mSerialText, "TPM BootGate: configured fTPM failed, boot not measured (Device Error)\r\n"));
+  AssertWarned ("    Error 0xFFFF3024 from the OP-TEE core (origin 3) after 3 open attempt(s).\r\n");
+  assert_null (strstr (mConsoleText, "capped"));
+  assert_null (strstr (mConsoleText, "absent"));
+
+  // The OP-TEE client never started.
+  ConfiguredFtpm ();
+  mStartFailure.ClientStatus = EFI_UNSUPPORTED;
+  mStartFailure.OpenAttempts = 0;
+  RunScenario (EFI_SUCCESS, EFI_SUCCESS, EFI_SUCCESS);
+  AssertWarned ("    The OP-TEE client did not start: Unsupported.\r\n");
+
+  // FTPMDxe never published its protocol: still a failure, not an absence.
+  ConfiguredFtpm ();
+  mFtpmLocateStatus = EFI_NOT_FOUND;
+  mUseTpmStatus     = EFI_NOT_FOUND;
+  RunScenario (EFI_SUCCESS, EFI_SUCCESS, EFI_SUCCESS);
+  assert_false (mStopped);
+  assert_string_equal (mTrace, "EVVVVVVSGKWU");
+  assert_non_null (strstr (mSerialText, "TPM BootGate: configured fTPM failed, boot not measured (Not Found)\r\n"));
+  AssertWarned ("    The fTPM driver published no status (Not Found).\r\n");
+  RestorePolicy ();
+}
+
+STATIC VOID
+LiveFtpmWithoutTcg2 (
+  VOID **State
+  )
+{
+  // A usable transport is a detected TPM: cap before EndOfDxe, then warn.
+  ConfiguredFtpm ();
+  mEarlyCap           = TRUE;
+  mUseTpmStatus       = EFI_SUCCESS;
+  mStartFailureStatus = EFI_NOT_FOUND;
+  RunScenario (EFI_SUCCESS, EFI_SUCCESS, EFI_SUCCESS);
+  assert_false (mStopped);
+  assert_string_equal (mTrace, "CCCCCCCCEVVVVVVSGKRWU");
+  assert_non_null (strstr (mSerialText, "TPM BootGate: PCRs 0-7 capped, continuing (Success)\r\n"));
+  AssertWarned ("    The fTPM started, but the TCG2 measurement service is unavailable.\r\n");
+
+  // An unproven cap still stops the boot.
+  ConfiguredFtpm ();
+  mEarlyCap     = TRUE;
+  mUseTpmStatus = EFI_SUCCESS;
+  RunScenario (EFI_SUCCESS, EFI_SUCCESS, EFI_DEVICE_ERROR);
+  assert_true (mStopped);
+  assert_string_equal (mTrace, "C!");
+  assert_int_equal (mReportCalls, 0);
+  RestorePolicy ();
+}
+
+STATIC VOID
+Tcg2ReportsNoTpm (
+  VOID **State
+  )
+{
+  // Tcg2Dxe's degraded service already capped; the gate warns, never re-caps.
+  ConfiguredFtpm ();
+  mTpmAbsent          = FALSE;
+  mTpmNotPresent      = TRUE;
+  mUseTpmStatus       = EFI_SUCCESS;
+  mStartFailureStatus = EFI_NOT_FOUND;
+  RunScenario (EFI_SUCCESS, EFI_SUCCESS, EFI_SUCCESS);
+  assert_false (mStopped);
+  assert_string_equal (mTrace, "EVVVVVVSGKRWU");
+  assert_int_equal (mCapCount, 0);
+  assert_non_null (strstr (mSerialText, "TPM BootGate: configured fTPM failed, boot not measured (Not started)\r\n"));
+  AssertWarned ("    The fTPM started, but the TCG2 measurement service is unavailable.\r\n");
+
+  // Without a configured TPM the same report is an intentional absence.
+  ConfiguredFtpm ();
+  TestFtpmSupport = FALSE;
+  mTpmAbsent      = FALSE;
+  mTpmNotPresent  = TRUE;
+  RunScenario (EFI_SUCCESS, EFI_SUCCESS, EFI_SUCCESS);
+  assert_string_equal (mSerialText, "TPM BootGate: TPM absent, continuing (Not Found)\r\n");
+  assert_int_equal (mStallMicroseconds, 0);
+  TestFtpmSupport = TRUE;
+  RestorePolicy ();
 }
 STATIC BOOLEAN
 Registered (
@@ -740,6 +998,7 @@ main (
   const struct CMUnitTest Tests[] = {
     cmocka_unit_test (GateOrder), cmocka_unit_test (DisableFallback), cmocka_unit_test (CapFallback), cmocka_unit_test (CapFailureStops), cmocka_unit_test (AbsentTpm), cmocka_unit_test (PromptOnAllConsoles), cmocka_unit_test (PromptWithoutSerialTerminal)
     , cmocka_unit_test (LookupFailureCaps), cmocka_unit_test (CapabilityFailureCaps), cmocka_unit_test (UnprovenCapStops), cmocka_unit_test (RawCapBanks)
+    , cmocka_unit_test (DisabledTpm), cmocka_unit_test (FailedTpmWarns), cmocka_unit_test (LiveFtpmWithoutTcg2), cmocka_unit_test (Tcg2ReportsNoTpm)
   };
   if (getenv ("GATE_TEST_FILTER") != NULL) {
     cmocka_set_test_filter (getenv ("GATE_TEST_FILTER"));

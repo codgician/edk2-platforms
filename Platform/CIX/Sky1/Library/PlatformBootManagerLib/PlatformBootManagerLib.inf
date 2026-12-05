@@ -60,6 +60,7 @@
   PostCodeLib
   Tcg2PhysicalPresenceLib
   Tpm2CommandLib
+  Tpm2DeviceLib
   TpmPlatformHierarchyLib
 
 [FeaturePcd]
@@ -75,6 +76,7 @@
   gEfiMdePkgTokenSpaceGuid.PcdDefaultTerminalType
   gCixPlatformTokenSpaceGuid.PcdRegisterBootShellSupport
   gCixPlatformTokenSpaceGuid.PcdLinuxBootSelectSupport
+  gCixPlatformTokenSpaceGuid.PcdFTPMSupport                            ## CONSUMES
 
 [Pcd]
   gEfiMdePkgTokenSpaceGuid.PcdPlatformBootTimeOut
@@ -82,6 +84,7 @@
   gCixPlatformTokenSpaceGuid.PcdAndroidBoot
   gEfiMdeModulePkgTokenSpaceGuid.PcdPlatformRecoverySupport           ## CONSUMES
   gCixPlatformTokenSpaceGuid.PcdRegisterFastBootSupport
+  gEfiSecurityPkgTokenSpaceGuid.PcdTpmInstanceGuid                    ## CONSUMES
 
 [Guids]
   gBootDiscoveryPolicyMgrFormsetGuid
@@ -103,8 +106,11 @@
   gCixLinuxBootSelectGuid
   gCixFastBootAppGuid
   gPlatformSetupVariableGuid
+  gEfiTpmDeviceInstanceNoneGuid                                       ## SOMETIMES_CONSUMES
+  gEfiTpmDeviceInstanceTpm12Guid                                      ## SOMETIMES_CONSUMES
 
 [Protocols]
+  gCixFtpmInitProtocolGuid                                            ## SOMETIMES_CONSUMES
   gEdkiiNonDiscoverableDeviceProtocolGuid
   gEfiBootManagerPolicyProtocolGuid
   gEfiDevicePathProtocolGuid

@@ -14,7 +14,8 @@
 #include <Protocol/FTPMInitProtocol.h>
 #include "../../../Library/OpteeClientApiLib/OpteeClientDiagnostics.h"
 
-#define TEST_TPM_MAX  0x1000
+#define TEST_TPM_MAX          0x1000
+#define TEST_OPEN_SCRIPT_MAX  4
 
 extern FTPM_INIT_PROTOCOL  *TestProtocol;
 extern UINT8               TestResponse[TEST_TPM_MAX];
@@ -56,6 +57,13 @@ extern EFI_STATUS          TestAcpiLocateResult;
 extern EFI_STATUS          TestAcpiInstallResult;
 extern BOOLEAN             TestAcpiCopyHidden;
 extern UINTN               TestAcpiUninstalls;
+extern CHAR8               TestStatusVariable[256];
+extern TEEC_Result         TestOpenScript[TEST_OPEN_SCRIPT_MAX];
+extern UINT32              TestOpenScriptOrigin[TEST_OPEN_SCRIPT_MAX];
+extern UINTN               TestOpenScriptLength;
+extern UINTN               TestOpenCalls;
+extern UINTN               TestStallCalls;
+extern UINTN               TestStalledMicroseconds;
 
 /** The installed OEMF text after OS-side checks, or NULL if absent. **/
 CONST CHAR8 *

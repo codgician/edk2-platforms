@@ -49,6 +49,11 @@ Tpm2SubmitCommand (
                  );
 }
 
+/**
+  @retval EFI_SUCCESS       The fTPM session is usable.
+  @retval EFI_NOT_FOUND     No fTPM driver published a transport.
+  @retval EFI_DEVICE_ERROR  The fTPM driver ran, but its session failed or was revoked.
+**/
 EFI_STATUS
 EFIAPI
 Tpm2RequestUseTpm (
@@ -58,11 +63,11 @@ Tpm2RequestUseTpm (
   FTPM_INIT_PROTOCOL  *Ftpm;
 
   Ftpm = GetFtpm ();
-  if ((Ftpm == NULL) || !Ftpm->GetFTPMStatus (Ftpm)) {
+  if (Ftpm == NULL) {
     return EFI_NOT_FOUND;
   }
 
-  return EFI_SUCCESS;
+  return Ftpm->GetFTPMStatus (Ftpm) ? EFI_SUCCESS : EFI_DEVICE_ERROR;
 }
 
 EFI_STATUS

@@ -528,8 +528,11 @@ AcpiStatusHealthy (
                        TestAcpiStatusText (),
                        "FTPM stage=ebs-close client=Success open=0x0/4 commands=1 failures=0 first-failure=0x0/0 "
                        "closes=1 close=0x0 client-broken=0 broken-call=0 broken-rpcs=0 "
-                       "rejects=0 first-reject=\"-\" value=0x0 status=0x0\n"
+                       "rejects=0 first-reject=\"-\" value=0x0 status=0x0 "
+                       "open-attempts=1 opens=0x0/4 start=ok warned=0\n"
                        );
+  // The appended fields are announced by the table revision.
+  assert_int_equal (((CONST EFI_ACPI_DESCRIPTION_HEADER *)TestAcpiStatusText () - 1)->Revision, 2);
 }
 
 STATIC void
@@ -555,7 +558,7 @@ AcpiStatusFailures (
   TestInvokeResult                  = TEEC_ERROR_GENERIC;
   assert_int_equal (Submit (&Size), EFI_DEVICE_ERROR);
   assert_non_null (strstr (TestAcpiStatusText (), "stage=rtb client=Success open=0x0/4 commands=1 failures=1 first-failure=0xFFFF0000/4 "));
-  assert_non_null (strstr (TestAcpiStatusText (), " client-broken=1 broken-call=37 broken-rpcs=1024 rejects=1 first-reject=\"RPC loop bound\" value=0x400 status=0xFFFF000E\n"));
+  assert_non_null (strstr (TestAcpiStatusText (), " client-broken=1 broken-call=37 broken-rpcs=1024 rejects=1 first-reject=\"RPC loop bound\" value=0x400 status=0xFFFF000E open-attempts=1 "));
 
   // Tcg2Dxe's final measurement fails inside the EBS window.
   TestBeforeExitBootServices ();
@@ -573,7 +576,8 @@ AcpiStatusFailures (
                        TestAcpiStatusText (),
                        "FTPM stage=ebs-close client=Success open=0x0/4 commands=2 failures=2 first-failure=0xFFFF0000/4 "
                        "closes=1 close=0xFFFF000D client-broken=1 broken-call=37 broken-rpcs=1024 "
-                       "rejects=1 first-reject=\"RPC loop bound\" value=0x400 status=0xFFFF000E\n"
+                       "rejects=1 first-reject=\"RPC loop bound\" value=0x400 status=0xFFFF000E "
+                       "open-attempts=1 opens=0x0/4 start=ok warned=0\n"
                        );
   assert_int_equal (TestVariableWrites, Writes);
   assert_int_equal (TestConsoleWrites, 0);
@@ -604,6 +608,194 @@ AcpiStatusUnavailable (
   assert_int_equal (TestAcpiUninstalls, 1);
   TestExitBootServices ();
   assert_int_equal (TestCheckedCloses, 1);
+}
+
+/** Script the TA's OpenSession outcomes, one per attempt. **/
+STATIC VOID
+ScriptOpens (
+  UINTN              Count,
+  CONST TEEC_Result  *Results,
+  CONST UINT32       *Origins
+  )
+{
+  TestRequire (Count <= TEST_OPEN_SCRIPT_MAX);
+  memcpy (TestOpenScript, Results, Count * sizeof (*Results));
+  memcpy (TestOpenScriptOrigin, Origins, Count * sizeof (*Origins));
+  TestOpenScriptLength = Count;
+}
+
+STATIC void
+OpenRetrySucceeds (
+  void  **State
+  )
+{
+  STATIC CONST TEEC_Result  Results[] = { TEEC_ERROR_TARGET_DEAD, TEEC_SUCCESS };
+  STATIC CONST UINT32       Origins[] = { TEEC_ORIGIN_TEE, TEEC_ORIGIN_TRUSTED_APP };
+  FTPM_START_FAILURE        Failure;
+  UINT32                    Size = 32;
+
+  TestReset ();
+  ScriptOpens (ARRAY_SIZE (Results), Results, Origins);
+  assert_int_equal (TestStart (), EFI_SUCCESS);
+  assert_int_equal (TestOpenCalls, 2);
+  assert_int_equal (TestStallCalls, 1);
+  assert_true (TestStalledMicroseconds >= 400000);
+  assert_non_null (TestProtocol);
+  assert_true (TestProtocol->GetFTPMStatus (TestProtocol));
+  assert_string_equal (
+                       TestSerial,
+                       "TPM FTPMDxe: TA died while opening, attempt 1/3, reloading (0xFFFF3024)\r\n"
+                       );
+  assert_int_equal (TestProtocol->ReportStartFailure (TestProtocol, &Failure), EFI_NOT_FOUND);
+  assert_non_null (strstr (TestStatusVariable, " open-attempts=2 opens=0xFFFF3024/3,0x0/4 start=ok warned=0"));
+
+  // The recovered session carries the boot normally.
+  TestHeader (mCommand, TPM_ST_NO_SESSIONS, 10);
+  assert_int_equal (Submit (&Size), EFI_SUCCESS);
+  TestReadyToBoot ();
+  assert_non_null (strstr (TestAcpiStatusText (), "open=0x0/4 "));
+  assert_non_null (strstr (TestAcpiStatusText (), " open-attempts=2 opens=0xFFFF3024/3,0x0/4 start=ok warned=0\n"));
+  TestExitBootServices ();
+  assert_int_equal (TestCheckedCloses, 1);
+}
+
+STATIC void
+OpenRetryExhausted (
+  void  **State
+  )
+{
+  // A fourth scripted success proves the bound, not the script, stops it.
+  STATIC CONST TEEC_Result  Results[] = {
+    TEEC_ERROR_TARGET_DEAD, TEEC_ERROR_TARGET_DEAD, TEEC_ERROR_TARGET_DEAD, TEEC_SUCCESS
+  };
+  STATIC CONST UINT32       Origins[] = {
+    TEEC_ORIGIN_TEE, TEEC_ORIGIN_TEE, TEEC_ORIGIN_TEE, TEEC_ORIGIN_TRUSTED_APP
+  };
+  FTPM_START_FAILURE        Failure;
+  UINTN                     Writes;
+  UINT32                    Size = 32;
+
+  TestReset ();
+  ScriptOpens (ARRAY_SIZE (Results), Results, Origins);
+  assert_int_equal (TestStart (), EFI_SUCCESS);
+  assert_int_equal (TestOpenCalls, 3);
+  assert_int_equal (TestStallCalls, 2);
+  assert_false (TestProtocol->GetFTPMStatus (TestProtocol));
+  assert_false (TestSessionStillOpen ());
+  assert_string_equal (
+                       TestSerial,
+                       "TPM FTPMDxe: TA died while opening, attempt 1/3, reloading (0xFFFF3024)\r\n"
+                       "TPM FTPMDxe: TA died while opening, attempt 2/3, reloading (0xFFFF3024)\r\n"
+                       "TPM FTPMDxe: session open failed, origin 3, attempt 3/3, TPM skipped (0xFFFF3024)\r\n"
+                       );
+  assert_int_equal (TestConsoleWrites, 3);
+  assert_non_null (strstr (TestStatusVariable, " warned=0"));
+  assert_int_equal (Submit (&Size), EFI_NOT_READY);
+  assert_int_equal (TestInvocations, 0);
+
+  // The boot manager's query returns the last attempt and records the warning once.
+  memset (&Failure, 0xA5, sizeof (Failure));
+  assert_int_equal (TestProtocol->ReportStartFailure (TestProtocol, &Failure), EFI_SUCCESS);
+  assert_int_equal (Failure.ClientStatus, EFI_SUCCESS);
+  assert_int_equal (Failure.OpenResult, TEEC_ERROR_TARGET_DEAD);
+  assert_int_equal (Failure.OpenOrigin, TEEC_ORIGIN_TEE);
+  assert_int_equal (Failure.OpenAttempts, 3);
+  assert_string_equal (
+                       TestStatusVariable,
+                       "client=Success open=0xFFFF3024/3 session=closed commands=0 failures=0 last-failure=0x0/0 "
+                       "open-attempts=3 opens=0xFFFF3024/3,0xFFFF3024/3,0xFFFF3024/3 start=failed warned=1\r\n"
+                       );
+  Writes = TestVariableWrites;
+  assert_int_equal (TestProtocol->ReportStartFailure (TestProtocol, &Failure), EFI_SUCCESS);
+  assert_int_equal (TestVariableWrites, Writes);
+
+  TestReadyToBoot ();
+  assert_non_null (strstr (TestAcpiStatusText (), "stage=rtb client=Success open=0xFFFF3024/3 commands=0 "));
+  assert_non_null (
+                   strstr (
+                           TestAcpiStatusText (),
+                           " open-attempts=3 opens=0xFFFF3024/3,0xFFFF3024/3,0xFFFF3024/3 start=failed warned=1\n"
+                           )
+                   );
+  TestExitBootServices ();
+  assert_int_equal (TestCheckedCloses, 0);
+}
+
+STATIC void
+OpenOtherErrorsNotRetried (
+  void  **State
+  )
+{
+  // Only a TA death reported by the TEE core is retried.
+  STATIC CONST struct {
+    TEEC_Result    Result;
+    UINT32         Origin;
+  } Cases[] = {
+    { TEEC_ERROR_TARGET_DEAD,   TEEC_ORIGIN_TRUSTED_APP },
+    { TEEC_ERROR_TARGET_DEAD,   TEEC_ORIGIN_COMMS       },
+    { TEEC_ERROR_TARGET_DEAD,   TEEC_ORIGIN_API         },
+    { TEEC_ERROR_GENERIC,       TEEC_ORIGIN_TEE         },
+    { TEEC_ERROR_ITEM_NOT_FOUND, TEEC_ORIGIN_TEE        },
+    { TEEC_ERROR_OUT_OF_MEMORY, TEEC_ORIGIN_TEE         },
+    { TEEC_ERROR_BUSY,          TEEC_ORIGIN_TEE         },
+    { TEEC_ERROR_COMMUNICATION, TEEC_ORIGIN_COMMS       },
+    { TEEC_ERROR_SECURITY,      TEEC_ORIGIN_TEE         }
+  };
+  TEEC_Result         Results[2];
+  UINT32              Origins[2];
+  FTPM_START_FAILURE  Failure;
+  CHAR8               Expected[64];
+  UINTN               Index;
+
+  for (Index = 0; Index < ARRAY_SIZE (Cases); Index++) {
+    TestReset ();
+    Results[0] = Cases[Index].Result;
+    Origins[0] = Cases[Index].Origin;
+    Results[1] = TEEC_SUCCESS;
+    Origins[1] = TEEC_ORIGIN_TRUSTED_APP;
+    ScriptOpens (2, Results, Origins);
+    assert_int_equal (TestStart (), EFI_SUCCESS);
+    assert_int_equal (TestOpenCalls, 1);
+    assert_int_equal (TestStallCalls, 0);
+    assert_false (TestProtocol->GetFTPMStatus (TestProtocol));
+    assert_int_equal (SerialLines (), 1);
+    assert_int_equal (TestProtocol->ReportStartFailure (TestProtocol, &Failure), EFI_SUCCESS);
+    assert_int_equal (Failure.OpenResult, Cases[Index].Result);
+    assert_int_equal (Failure.OpenOrigin, Cases[Index].Origin);
+    assert_int_equal (Failure.OpenAttempts, 1);
+    snprintf (Expected, sizeof (Expected), " open-attempts=1 opens=0x%X/%u start=failed", Cases[Index].Result, Cases[Index].Origin);
+    assert_non_null (strstr (TestStatusVariable, Expected));
+  }
+}
+
+STATIC void
+StartStates (
+  void  **State
+  )
+{
+  FTPM_START_FAILURE  Failure;
+
+  // The client never started: no open was attempted.
+  TestReset ();
+  TestClientResult = EFI_UNSUPPORTED;
+  assert_int_equal (TestStart (), EFI_SUCCESS);
+  assert_int_equal (TestOpenCalls, 0);
+  memset (&Failure, 0xA5, sizeof (Failure));
+  assert_int_equal (TestProtocol->ReportStartFailure (TestProtocol, &Failure), EFI_SUCCESS);
+  assert_int_equal (Failure.ClientStatus, EFI_UNSUPPORTED);
+  assert_int_equal (Failure.OpenAttempts, 0);
+  TestReadyToBoot ();
+  assert_non_null (strstr (TestAcpiStatusText (), "client=Unsupported "));
+  assert_non_null (strstr (TestAcpiStatusText (), " open-attempts=0 opens=- start=failed warned=1\n"));
+
+  // A live session whose protocol could not be published was capped, not failed.
+  TestReset ();
+  TestInstallResult = EFI_OUT_OF_RESOURCES;
+  assert_int_equal (TestStart (), EFI_SUCCESS);
+  assert_int_equal (TestCapExtends, 8);
+  TestReadyToBoot ();
+  assert_non_null (strstr (TestAcpiStatusText (), " open-attempts=1 opens=0x0/4 start=unpublished warned=0\n"));
+  assert_non_null (strstr (TestStatusVariable, " start=unpublished warned=0"));
 }
 
 int
@@ -639,7 +831,11 @@ main (
     cmocka_unit_test_setup (CapabilityConsumer,           Before),
     cmocka_unit_test_setup (AcpiStatusHealthy,            Before),
     cmocka_unit_test_setup (AcpiStatusFailures,           Before),
-    cmocka_unit_test_setup (AcpiStatusUnavailable,        Before)
+    cmocka_unit_test_setup (AcpiStatusUnavailable,        Before),
+    cmocka_unit_test (OpenRetrySucceeds),
+    cmocka_unit_test (OpenRetryExhausted),
+    cmocka_unit_test (OpenOtherErrorsNotRetried),
+    cmocka_unit_test (StartStates)
   };
   return cmocka_run_group_tests (Tests, NULL, NULL);
 }

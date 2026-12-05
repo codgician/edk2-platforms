@@ -11,6 +11,8 @@
   gCixFtpmInitProtocolGuid, readable from the OS for diagnostics. From
   ReadyToBoot on, the OEM ACPI table OEMF also carries it as one ASCII line,
   rewritten in place through ExitBootServices, where variables are unsafe.
+  Both record every OpenSession attempt, whether the TPM started, and whether
+  the boot manager warned that a failed TPM leaves the boot unmeasured.
 
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
@@ -45,11 +47,21 @@
 #define FTPM_STATUS_VARIABLE  L"FtpmStatus"
 
 //
+// OpenSession attempts when the TA dies while being created; see OpenFtpmSession.
+// The delay outlasts a 4 KiB sector erase (W25Q64JW tSE max 400 ms) that the
+// dead instance may have left running on the secure NOR.
+//
+#define FTPM_OPEN_ATTEMPTS_MAX     3
+#define FTPM_OPEN_RETRY_DELAY_US   500000
+
+//
 // "OEMx" signatures are reserved for OEM tables; Linux exposes this one at
-// /sys/firmware/acpi/tables/OEMF and never loads it as AML.
+// /sys/firmware/acpi/tables/OEMF and never loads it as AML. Revision 2 grew
+// the text and appended the open-attempts, opens, start and warned fields.
 //
 #define FTPM_ACPI_STATUS_SIGNATURE  SIGNATURE_32 ('O', 'E', 'M', 'F')
-#define FTPM_ACPI_STATUS_TEXT_SIZE  384
+#define FTPM_ACPI_STATUS_REVISION   2
+#define FTPM_ACPI_STATUS_TEXT_SIZE  512
 
 #pragma pack(1)
 typedef struct {
@@ -79,6 +91,11 @@ STATIC TEEC_Result  mLastFailure;
 STATIC UINT32       mLastFailureOrigin;
 STATIC TEEC_Result  mCloseResult;
 STATIC UINT32       mCloses;
+STATIC UINT32       mOpenAttempts;
+STATIC TEEC_Result  mOpenResults[FTPM_OPEN_ATTEMPTS_MAX];
+STATIC UINT32       mOpenOrigins[FTPM_OPEN_ATTEMPTS_MAX];
+STATIC EFI_STATUS   mPublishStatus = EFI_SUCCESS;
+STATIC BOOLEAN      mStartFailureWarned;
 
 //
 // The installed OEMF copy, written in place after ReadyToBoot.
@@ -141,6 +158,58 @@ ScrubBuffer (
   }
 }
 
+/** The OP-TEE client or the TA session failed to start: nothing is measured. **/
+STATIC
+BOOLEAN
+StartFailed (
+  VOID
+  )
+{
+  return EFI_ERROR (mClientStatus) || (mOpenResult != TEEC_SUCCESS);
+}
+
+STATIC
+CONST CHAR8 *
+StartState (
+  VOID
+  )
+{
+  if (StartFailed ()) {
+    return "failed";
+  }
+
+  return EFI_ERROR (mPublishStatus) ? "unpublished" : "ok";
+}
+
+/**
+  Render every OpenSession result as "result/origin[,result/origin...]",
+  or "-" before the first attempt. Plain memory writes only.
+**/
+STATIC
+VOID
+FormatOpenHistory (
+  OUT CHAR8  *Buffer,
+  IN  UINTN  Size
+  )
+{
+  UINTN  Index;
+  UINTN  Length;
+
+  Buffer[0] = '-';
+  Buffer[1] = '\0';
+  Length = 0;
+  for (Index = 0; Index < mOpenAttempts; Index++) {
+    Length += AsciiSPrint (
+                           Buffer + Length,
+                           Size - Length,
+                           "%a0x%x/%u",
+                           (Index == 0) ? "" : ",",
+                           mOpenResults[Index],
+                           mOpenOrigins[Index]
+                           );
+  }
+}
+
 STATIC
 VOID
 PublishStatus (
@@ -148,12 +217,15 @@ PublishStatus (
   )
 {
   CHAR8  Text[256];
+  CHAR8  Opens[FTPM_OPEN_ATTEMPTS_MAX * 24];
   UINTN  Length;
 
+  FormatOpenHistory (Opens, sizeof (Opens));
   Length = AsciiSPrint (
                         Text,
                         sizeof (Text),
-                        "client=%r open=0x%x/%u session=%a commands=%u failures=%u last-failure=0x%x/%u\n",
+                        "client=%r open=0x%x/%u session=%a commands=%u failures=%u last-failure=0x%x/%u "
+                        "open-attempts=%u opens=%a start=%a warned=%u\n",
                         mClientStatus,
                         mOpenResult,
                         mOpenOrigin,
@@ -161,7 +233,11 @@ PublishStatus (
                         mCommands,
                         mFailures,
                         mLastFailure,
-                        mLastFailureOrigin
+                        mLastFailureOrigin,
+                        mOpenAttempts,
+                        Opens,
+                        StartState (),
+                        (UINT32)mStartFailureWarned
                         );
   gRT->SetVariable (
                     FTPM_STATUS_VARIABLE,
@@ -184,16 +260,19 @@ RenderAcpiStatus (
   )
 {
   OPTEE_CLIENT_DIAGNOSTICS  Client;
+  CHAR8                     Opens[FTPM_OPEN_ATTEMPTS_MAX * 24];
   UINTN                     Length;
 
   OpteeClientGetDiagnostics (&Client);
+  FormatOpenHistory (Opens, sizeof (Opens));
   ZeroMem (Table->Text, sizeof (Table->Text));
   Length = AsciiSPrint (
                         Table->Text,
                         sizeof (Table->Text),
                         "FTPM stage=%a client=%r open=0x%x/%u commands=%u failures=%u first-failure=0x%x/%u "
                         "closes=%u close=0x%x client-broken=%u broken-call=%u broken-rpcs=%u "
-                        "rejects=%u first-reject=\"%a\" value=0x%lx status=0x%lx",
+                        "rejects=%u first-reject=\"%a\" value=0x%lx status=0x%lx "
+                        "open-attempts=%u opens=%a start=%a warned=%u",
                         mStage,
                         mClientStatus,
                         mOpenResult,
@@ -210,7 +289,11 @@ RenderAcpiStatus (
                         Client.Rejects,
                         (Client.FirstCheck != NULL) ? Client.FirstCheck : "-",
                         Client.FirstValue,
-                        Client.FirstStatus
+                        Client.FirstStatus,
+                        mOpenAttempts,
+                        Opens,
+                        StartState (),
+                        (UINT32)mStartFailureWarned
                         );
 
   // PrintLib would expand "\n" to CR LF; end the line Unix-style. The
@@ -291,7 +374,7 @@ InstallAcpiStatus (
   ZeroMem (&Table, sizeof (Table));
   Table.Header.Signature       = FTPM_ACPI_STATUS_SIGNATURE;
   Table.Header.Length          = sizeof (Table);
-  Table.Header.Revision        = 1;
+  Table.Header.Revision        = FTPM_ACPI_STATUS_REVISION;
   CopyMem (Table.Header.OemId, "CIXTEK", sizeof (Table.Header.OemId));
   Table.Header.OemTableId      = SIGNATURE_64 ('F', 'T', 'P', 'M', 'D', 'I', 'A', 'G');
   Table.Header.OemRevision     = 1;
@@ -352,6 +435,32 @@ FtpmGetStatus (
   )
 {
   return mSessionUsable;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+FtpmReportStartFailure (
+  IN  FTPM_INIT_PROTOCOL  *This,
+  OUT FTPM_START_FAILURE  *Failure
+  )
+{
+  if (!StartFailed ()) {
+    return EFI_NOT_FOUND;
+  }
+
+  Failure->ClientStatus = mClientStatus;
+  Failure->OpenResult   = mOpenResult;
+  Failure->OpenOrigin   = mOpenOrigin;
+  Failure->OpenAttempts = mOpenAttempts;
+  if (!mStartFailureWarned) {
+    // The boot manager runs before ReadyToBoot: the variable is still safe.
+    mStartFailureWarned = TRUE;
+    PublishStatus ();
+    UpdateAcpiStatus (NULL);
+  }
+
+  return EFI_SUCCESS;
 }
 
 /**
@@ -476,7 +585,8 @@ STATIC FTPM_INIT_PROTOCOL  mFtpmProtocol = {
   FtpmGetSession,
   FtpmOpenSession,
   FtpmGetStatus,
-  FtpmSubmitCommand
+  FtpmSubmitCommand,
+  FtpmReportStartFailure
 };
 
 /** Private transport used only by this module's pre-publication cap. **/
@@ -562,6 +672,71 @@ OnReadyToBoot (
 }
 
 /**
+  Open the fTPM TA session.
+
+  TEE_ERROR_TARGET_DEAD from the TEE means the TA panicked while it was being
+  created and the core destroyed the instance; the next open loads it again
+  from FV. Only that failure is retried, a bounded number of times. This
+  runs before FTPM_INIT_PROTOCOL is published and before the resident cap
+  transport can be used, so no TPM command, and in particular no
+  measurement, has reached any instance of the TA.
+**/
+STATIC
+VOID
+OpenFtpmSession (
+  VOID
+  )
+{
+  CHAR8  Decision[96];
+
+  for ( ; ;) {
+    mOpenOrigin = TEEC_ORIGIN_API;
+    mOpenResult = TEEC_OpenSession (
+                                    &mContext,
+                                    &mSession,
+                                    (CONST TEEC_UUID *)&gOpteeFtpmTaGuid,
+                                    TEEC_LOGIN_PUBLIC,
+                                    NULL,
+                                    NULL,
+                                    &mOpenOrigin
+                                    );
+    mOpenResults[mOpenAttempts] = mOpenResult;
+    mOpenOrigins[mOpenAttempts] = mOpenOrigin;
+    mOpenAttempts++;
+    if (mOpenResult == TEEC_SUCCESS) {
+      mSessionOpen   = TRUE;
+      mSessionUsable = TRUE;
+      return;
+    }
+
+    if ((mOpenResult != TEEC_ERROR_TARGET_DEAD) || (mOpenOrigin != TEEC_ORIGIN_TEE) ||
+        (mOpenAttempts == FTPM_OPEN_ATTEMPTS_MAX))
+    {
+      AsciiSPrint (
+                   Decision,
+                   sizeof (Decision),
+                   "session open failed, origin %u, attempt %u/%u, TPM skipped",
+                   mOpenOrigin,
+                   mOpenAttempts,
+                   FTPM_OPEN_ATTEMPTS_MAX
+                   );
+      ReportDecision (Decision, mOpenResult, TRUE, FALSE);
+      return;
+    }
+
+    AsciiSPrint (
+                 Decision,
+                 sizeof (Decision),
+                 "TA died while opening, attempt %u/%u, reloading",
+                 mOpenAttempts,
+                 FTPM_OPEN_ATTEMPTS_MAX
+                 );
+    ReportDecision (Decision, mOpenResult, TRUE, FALSE);
+    gBS->Stall (FTPM_OPEN_RETRY_DELAY_US);
+  }
+}
+
+/**
   Fails only before any callback or OP-TEE resource exists. Afterwards it
   returns success even if publication fails: DXE Core unloads a driver only
   on an entry-point error, and the EBS callbacks and session must remain.
@@ -610,20 +785,7 @@ FtpmDxeEntryPoint (
   if (!EFI_ERROR (mClientStatus)) {
     // Cannot fail once the client is initialized.
     TEEC_InitializeContext (NULL, &mContext);
-    mOpenResult = TEEC_OpenSession (
-                                    &mContext,
-                                    &mSession,
-                                    (CONST TEEC_UUID *)&gOpteeFtpmTaGuid,
-                                    TEEC_LOGIN_PUBLIC,
-                                    NULL,
-                                    NULL,
-                                    &mOpenOrigin
-                                    );
-    mSessionOpen   = (mOpenResult == TEEC_SUCCESS);
-    mSessionUsable = mSessionOpen;
-    if (!mSessionOpen) {
-      ReportDecision ("session open failed, TPM skipped", mOpenResult, TRUE, FALSE);
-    }
+    OpenFtpmSession ();
   } else {
     ReportDecision ("client unavailable, TPM skipped", mClientStatus, FALSE, FALSE);
   }
@@ -647,6 +809,7 @@ FtpmDxeEntryPoint (
                                                    NULL
                                                    );
   if (EFI_ERROR (Status)) {
+    mPublishStatus = Status;
     if (mSessionUsable) {
       ReportDecision ("protocol installation failed, capping PCRs 0-7", Status, FALSE, FALSE);
       CapStatus = PlatformTpmCapPcrs ();
