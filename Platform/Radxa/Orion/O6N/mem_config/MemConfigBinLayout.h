@@ -25,6 +25,8 @@ extern MEM_CONFIG_BLOCK_CONFIG      GlobalConfigBlock_16G_Hynix;
 extern MEM_CONFIG_BLOCK_CONFIG      GlobalConfigBlock_48G_Hynix;
 extern MEM_CONFIG_BLOCK_CONFIG      GlobalConfigBlock_48G_HS;
 extern MEM_CONFIG_BLOCK_CONFIG      GlobalConfigBlock_16G_HS;
+extern MEM_CONFIG_BLOCK_CONFIG      GlobalConfigBlock_24G_CXMT;
+extern MEM_CONFIG_BLOCK_CONFIG      GlobalConfigBlock_32G_Foresee;
 
 #define CDCB_BLOCK_LIST \
   /* default */ \
@@ -49,5 +51,7 @@ extern MEM_CONFIG_BLOCK_CONFIG      GlobalConfigBlock_16G_HS;
   CDCB_BLOCK(GlobalConfigBlock_48G_Hynix), \
   CDCB_BLOCK(GlobalConfigBlock_48G_HS), \
   CDCB_BLOCK(GlobalConfigBlock_16G_HS), \
+  CDCB_BLOCK(GlobalConfigBlock_24G_CXMT), \
+  CDCB_BLOCK(GlobalConfigBlock_32G_Foresee), \
 
 #endif

@@ -91,6 +91,9 @@ Decode4BitMemType (
     case 3:
       pFmtStr = "12 GiB (Hynix)";
       break;
+    case 4:
+      pFmtStr = "6 GiB (CXMT)";
+      break;
     case 5:
       pFmtStr = "3 GiB";
       break;
@@ -122,7 +125,7 @@ Decode4BitMemType (
       pFmtStr = "8 GiB (Hynix)";
       break;
     case 15:
-      pFmtStr = "Development Sample";
+      pFmtStr = "8 GiB (Foresee)";
       break;
     case (UINT16) -1:
       pFmtStr = "Internal Error";
