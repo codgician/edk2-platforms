@@ -1,0 +1,31 @@
+## @file
+#  ArmSmcLib instance with the eight-register SMC frame of edk2-stable202502.
+#
+#  Bind it only to modules that link the prebuilt CIX libraries calling
+#  ArmCallSmc (CixSipLib, OpnLib, CixMtlLib) and whose other SMC callers use
+#  no more than Arg0-Arg7 in and Arg0-Arg3 out.
+#
+#  Copyright (c) 2012-2013, ARM Ltd. All rights reserved.<BR>
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+#
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = LegacyArmSmcLib
+  FILE_GUID                      = 6b0c4b0e-5f0a-4c55-9a52-3b7d2f8e9c41
+  MODULE_TYPE                    = BASE
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = ArmSmcLib
+
+[Sources.AARCH64]
+  AArch64/ArmSmc.S
+
+[Sources]
+  MdePkg/Library/ArmSmcLib/ArmSmc.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  BaseMemoryLib

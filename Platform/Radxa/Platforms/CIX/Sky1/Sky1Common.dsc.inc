@@ -56,7 +56,11 @@
 
   Platform/Radxa/Drivers/Logo/LogoDxe.inf
 
-  Platform/Radxa/Platforms/CIX/Sky1/Drivers/SystemInfoDxe/SystemInfoDxe.inf
+  Platform/Radxa/Platforms/CIX/Sky1/Drivers/SystemInfoDxe/SystemInfoDxe.inf {
+    <LibraryClasses>
+      # CixMtlLib calls ArmCallSmc with a 64-byte frame; see LegacyArmSmcLib.inf.
+      ArmSmcLib|Silicon/CIX/Sky1/Library/LegacyArmSmcLib/LegacyArmSmcLib.inf
+  }
 
 !if $(TOKEN_SETUP_SUPPORT) == FALSE
   Platform/CIX/Sky1/Drivers/PlatformSetupVariableInitDxe/PlatformSetupVariableInitDxe.inf

@@ -717,7 +717,11 @@
   Platform/CIX/Sky1/Drivers/PlatformSetupVariableInitDxe/PlatformSetupVariableInitDxe.inf
 !endif
   Silicon/CIX/Sky1/Drivers/SocDxe/SocDxe.inf
-  Platform/CIX/Sky1/Drivers/PlatformDxe/PlatformDxe.inf
+  Platform/CIX/Sky1/Drivers/PlatformDxe/PlatformDxe.inf {
+    <LibraryClasses>
+      # CixSipLib calls ArmCallSmc with a 64-byte frame; see LegacyArmSmcLib.inf.
+      ArmSmcLib|Silicon/CIX/Sky1/Library/LegacyArmSmcLib/LegacyArmSmcLib.inf
+  }
   # Platform/CIX/Sky1/Drivers/SampleCodeDxe/SampleCodeDxe.inf
 !if $(STMM_SUPPORT) == TRUE
   Platform/CIX/Sky1/Drivers/MmCommunicationDxe/ArmMmCommunication.inf {
@@ -859,7 +863,11 @@
   Platform/CIX/Sky1/Drivers/DynamicTableManagerDxe/DynamicTableManagerDxe.inf
   Platform/CIX/Sky1/Drivers/ConfigurationManagerDxe/ConfigurationManagerDxe.inf
 !endif
-  Platform/CIX/Sky1/Drivers/S3SaveStateDxe/S3SaveStateDxe.inf
+  Platform/CIX/Sky1/Drivers/S3SaveStateDxe/S3SaveStateDxe.inf {
+    <LibraryClasses>
+      # CixMtlLib calls ArmCallSmc with a 64-byte frame; see LegacyArmSmcLib.inf.
+      ArmSmcLib|Silicon/CIX/Sky1/Library/LegacyArmSmcLib/LegacyArmSmcLib.inf
+  }
 
   #
   # boot logo
@@ -871,7 +879,11 @@
   #
 !if $(SMBIOS_ENABLE) == TRUE
   MdeModulePkg/Universal/SmbiosDxe/SmbiosDxe.inf
-  ArmPkg/Universal/Smbios/ProcessorSubClassDxe/ProcessorSubClassDxe.inf
+  ArmPkg/Universal/Smbios/ProcessorSubClassDxe/ProcessorSubClassDxe.inf {
+    <LibraryClasses>
+      # OpnLib calls ArmCallSmc with a 64-byte frame; see LegacyArmSmcLib.inf.
+      ArmSmcLib|Silicon/CIX/Sky1/Library/LegacyArmSmcLib/LegacyArmSmcLib.inf
+  }
   Platform/CIX/Sky1/Drivers/CixSmbiosDxe/CixSmbiosDxe.inf
 !endif
   #
@@ -981,7 +993,11 @@
 !endif
 
   # SCMI Driver
-  Platform/CIX/Sky1/Drivers/ArmScmiDxe/ArmScmiDxe.inf
+  Platform/CIX/Sky1/Drivers/ArmScmiDxe/ArmScmiDxe.inf {
+    <LibraryClasses>
+      # CixMtlLib calls ArmCallSmc with a 64-byte frame; see LegacyArmSmcLib.inf.
+      ArmSmcLib|Silicon/CIX/Sky1/Library/LegacyArmSmcLib/LegacyArmSmcLib.inf
+  }
   # reset
   Silicon/CIX/Sky1/Drivers/ResetDxe/ResetDxe.inf
   # clock
