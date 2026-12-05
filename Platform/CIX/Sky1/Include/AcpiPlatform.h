@@ -11,6 +11,9 @@
 
 #include <Include/AcpiCommon.h>
 
+#define NULL_GAS  { EFI_ACPI_5_0_SYSTEM_MEMORY, 0, 0, EFI_ACPI_5_0_UNDEFINED, 0L }
+#define ARM_GAS32(Address)  { EFI_ACPI_5_0_SYSTEM_MEMORY, 32, 0, EFI_ACPI_5_0_DWORD, Address }
+
 //
 // ACPI table information used to initialize tables.
 //

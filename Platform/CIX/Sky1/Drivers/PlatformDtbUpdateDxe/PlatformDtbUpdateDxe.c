@@ -3,7 +3,8 @@
  *  Copyright 2025 Cix Technology Group Co., Ltd. All Rights Reserved.
  **/
 
-#include <libfdt.h>
+#include <Uefi.h>
+#include <Library/FdtLib.h>
 #include <Library/PlatformDtbUpdateLib.h>
 #include <Protocol/ConfigParamsManageProtocol.h>
 #include <Protocol/PlatformConfigParamsManageProtocol.h>
@@ -20,16 +21,16 @@ PlatformUpdateDtb (
   INT32                              ret;
   UINT32                             PaddSize;
 
-  ret = fdt_check_header (FdtImage) || fdt_check_header_ext (FdtImage);
+  ret = FdtCheckHeader (FdtImage) || fdt_check_header_ext (FdtImage);
   if (ret) {
     DebugPrint (EFI_D_ERROR, "ERROR: Invalid device tree header ...\n");
     return EFI_NOT_FOUND;
   }
 
   /* Add padding to make space for new nodes and properties. */
-  PaddSize = ADD_OF (fdt_totalsize (FdtImage), DTB_PAD_SIZE);
+  PaddSize = ADD_OF (FdtTotalSize (FdtImage), DTB_PAD_SIZE);
 
-  ret = fdt_open_into (FdtImage, FdtImage, PaddSize);
+  ret = FdtOpenInto (FdtImage, FdtImage, PaddSize);
   if (ret != 0) {
     DebugPrint (DEBUG_ERROR, "ERROR: Failed to move/resize dtb buffer ...\n");
     return EFI_BAD_BUFFER_SIZE;
@@ -150,13 +151,13 @@ PlatformUpdateDtb (
     }
   }
 
-  ret = fdt_pack (FdtImage);
+  ret = FdtPack (FdtImage);
   if (ret != 0) {
     DebugPrint (DEBUG_ERROR, "ERROR: Failed to pack dtb ...\n");
     return EFI_ABORTED;
   }
 
-  *ImageSize = fdt_totalsize (FdtImage);
+  *ImageSize = FdtTotalSize (FdtImage);
   return EFI_SUCCESS;
 }
 

@@ -4,8 +4,7 @@
  **/
 
 #include "DtbUpdate.h"
-#include <libfdt.h>
-#include <fdt.h>
+#include <Library/FdtLib.h>
 #include <Library/HwHarvestLib.h>
 
 STATIC
@@ -19,10 +18,10 @@ fdt_alloc_phandle (
 
   Phandle = 0;
 
-  for (Offset = fdt_next_node (Fdt, -1, NULL); Offset >= 0;
-       Offset = fdt_next_node (Fdt, Offset, NULL))
+  for (Offset = FdtNextNode (Fdt, -1, NULL); Offset >= 0;
+       Offset = FdtNextNode (Fdt, Offset, NULL))
   {
-    Phandle = MAX (Phandle, fdt_get_phandle (Fdt, Offset));
+    Phandle = MAX (Phandle, FdtGetPhandle (Fdt, Offset));
   }
 
   return Phandle + 1;
@@ -38,12 +37,13 @@ fdt_set_phandle (
 {
   INT32  Ret;
 
-  Ret = fdt_setprop_cell (Fdt, NodeOffset, "phandle", Phandle);
+  Phandle = CpuToFdt32 (Phandle);
+  Ret = FdtSetProp (Fdt, NodeOffset, "phandle", &Phandle, sizeof (Phandle));
   if (Ret < 0) {
     return Ret;
   }
 
-  Ret = fdt_setprop_cell (Fdt, NodeOffset, "linux,phandle", Phandle);
+  Ret = FdtSetProp (Fdt, NodeOffset, "linux,phandle", &Phandle, sizeof (Phandle));
 
   return Ret;
 }
@@ -57,7 +57,7 @@ fdt_create_phandle (
 {
   INT32  Phandle, Ret;
 
-  Phandle = fdt_get_phandle (Fdt, NodeOffset);
+  Phandle = FdtGetPhandle (Fdt, NodeOffset);
   if (Phandle == 0) {
     Phandle = fdt_alloc_phandle (Fdt);
     Ret     = fdt_set_phandle (Fdt, NodeOffset, Phandle);
@@ -69,7 +69,7 @@ fdt_create_phandle (
               "%a: Can't set phandle %d: %a\n",
               __FUNCTION__,
               Phandle,
-              fdt_strerror (Ret)
+              FdtStrerror (Ret)
              )
              );
       return 0;
@@ -89,23 +89,13 @@ fdt_check_header_ext_si (
 
   fdt_start = (UINT64)fdt;
 
-  if (fdt_start + fdt_totalsize (fdt) <= fdt_start) {
+  if (fdt_start + FdtTotalSize (fdt) <= fdt_start) {
     return FDT_ERR_BADOFFSET;
   }
 
-  fdt_end = fdt_start + fdt_totalsize (fdt);
+  fdt_end = fdt_start + FdtTotalSize (fdt);
 
-  if (!(sum = ADD_OF (fdt_off_dt_struct (fdt), fdt_size_dt_struct (fdt)))) {
-    return FDT_ERR_BADOFFSET;
-  } else {
-    if (CHECK_ADD64 (fdt_start, sum)) {
-      return FDT_ERR_BADOFFSET;
-    } else if (fdt_start + sum > fdt_end) {
-      return FDT_ERR_BADOFFSET;
-    }
-  }
-
-  if (!(sum = ADD_OF (fdt_off_dt_strings (fdt), fdt_size_dt_strings (fdt)))) {
+  if (!(sum = ADD_OF (FdtOffsetDtStruct (fdt), FdtSizeDtStruct (fdt)))) {
     return FDT_ERR_BADOFFSET;
   } else {
     if (CHECK_ADD64 (fdt_start, sum)) {
@@ -115,7 +105,17 @@ fdt_check_header_ext_si (
     }
   }
 
-  if (fdt_start + fdt_off_mem_rsvmap (fdt) > fdt_end) {
+  if (!(sum = ADD_OF (FdtOffsetDtStrings (fdt), FdtSizeDtStrings (fdt)))) {
+    return FDT_ERR_BADOFFSET;
+  } else {
+    if (CHECK_ADD64 (fdt_start, sum)) {
+      return FDT_ERR_BADOFFSET;
+    } else if (fdt_start + sum > fdt_end) {
+      return FDT_ERR_BADOFFSET;
+    }
+  }
+
+  if (fdt_start + FdtOffsetMemRsvmap (fdt) > fdt_end) {
     return FDT_ERR_BADOFFSET;
   }
 
@@ -131,18 +131,18 @@ EnableDtbNode (
   INT32  Node;
   INT32  Rc;
 
-  Node = fdt_path_offset (fdt, NodePath);
+  Node = FdtPathOffset (fdt, NodePath);
   if (Node < 0) {
     DEBUG (
            (DEBUG_ERROR, "%a: failed to locate DT path '%a': %a\n",
-            __FUNCTION__, NodePath, fdt_strerror (Node))
+            __FUNCTION__, NodePath, FdtStrerror (Node))
            );
     return;
   }
 
-  Rc = fdt_setprop_string (fdt, Node, "status", "okay");
+  Rc = FdtSetPropString (fdt, Node, "status", "okay");
   if (Rc < 0) {
-    DEBUG ((DEBUG_ERROR, "%a: failed to set status to 'disabled' on '%a': %a\n", __FUNCTION__, NodePath, fdt_strerror (Rc)));
+    DEBUG ((DEBUG_ERROR, "%a: failed to set status to 'disabled' on '%a': %a\n", __FUNCTION__, NodePath, FdtStrerror (Rc)));
   }
 }
 
@@ -157,18 +157,18 @@ UpdateDtbNodeInterrupts (
   INT32  Rc;
   UINT8  Interrupt[12] = { 0, 0, 0, 0, 0, 0, 0x1, 0x2A, 0, 0, 0, 0x4 };// INTID 298
 
-  Node = fdt_path_offset (fdt, NodePath);
+  Node = FdtPathOffset (fdt, NodePath);
   if (Node < 0) {
     DEBUG (
            (DEBUG_ERROR, "%a: failed to locate DT path '%a': %a\n",
-            __FUNCTION__, NodePath, fdt_strerror (Node))
+            __FUNCTION__, NodePath, FdtStrerror (Node))
            );
     return;
   }
 
-  Rc = fdt_setprop (fdt, Node, "interrupts", Interrupt, 12);
+  Rc = FdtSetProp (fdt, Node, "interrupts", Interrupt, 12);
   if (Rc < 0) {
-    DEBUG ((DEBUG_ERROR, "%a: failed to update interrupts on '%a': %a\n", __FUNCTION__, NodePath, fdt_strerror (Rc)));
+    DEBUG ((DEBUG_ERROR, "%a: failed to update interrupts on '%a': %a\n", __FUNCTION__, NodePath, FdtStrerror (Rc)));
   }
 }
 
@@ -181,18 +181,18 @@ DisableDtbNode (
   INT32  Node;
   INT32  Rc;
 
-  Node = fdt_path_offset (fdt, NodePath);
+  Node = FdtPathOffset (fdt, NodePath);
   if (Node < 0) {
     DEBUG (
            (DEBUG_ERROR, "%a: failed to locate DT path '%a': %a\n",
-            __FUNCTION__, NodePath, fdt_strerror (Node))
+            __FUNCTION__, NodePath, FdtStrerror (Node))
            );
     return;
   }
 
-  Rc = fdt_setprop_string (fdt, Node, "status", "disabled");
+  Rc = FdtSetPropString (fdt, Node, "status", "disabled");
   if (Rc < 0) {
-    DEBUG ((DEBUG_ERROR, "%a: failed to set status to 'disabled' on '%a': %a\n", __FUNCTION__, NodePath, fdt_strerror (Rc)));
+    DEBUG ((DEBUG_ERROR, "%a: failed to set status to 'disabled' on '%a': %a\n", __FUNCTION__, NodePath, FdtStrerror (Rc)));
   }
 }
 
@@ -204,20 +204,22 @@ NpuHarvest (
   )
 {
   INT32  Node;
+  UINT32  FdtValue;
   INT32  Rc;
 
-  Node = fdt_path_offset (fdt, NodePath);
+  Node = FdtPathOffset (fdt, NodePath);
   if (Node < 0) {
     DEBUG (
            (DEBUG_ERROR, "%a: failed to locate DT path '%a': %a\n",
-            __FUNCTION__, NodePath, fdt_strerror (Node))
+            __FUNCTION__, NodePath, FdtStrerror (Node))
            );
     return;
   }
 
-  Rc = fdt_setprop_cell (fdt, Node, "core_mask", HarvestInfoValue);
+  FdtValue = CpuToFdt32 (HarvestInfoValue);
+  Rc = FdtSetProp (fdt, Node, "core_mask", &FdtValue, sizeof (FdtValue));
   if (Rc < 0) {
-    DEBUG ((DEBUG_ERROR, "%a: failed to set status to 'disabled' on '%a': %a\n", __FUNCTION__, NodePath, fdt_strerror (Rc)));
+    DEBUG ((DEBUG_ERROR, "%a: failed to set status to 'disabled' on '%a': %a\n", __FUNCTION__, NodePath, FdtStrerror (Rc)));
   }
 }
 
@@ -246,7 +248,7 @@ DbtNodePropRm (
   INT32  Node, NodeIdle;
   INT32  PhandleVal, Phandle[2] = { 0, 0 }, Error;
 
-  NodeIdle = fdt_path_offset (Fdt, DeviceNodeName0);
+  NodeIdle = FdtPathOffset (Fdt, DeviceNodeName0);
   if (NodeIdle <= 0) {
     DEBUG (
            (
@@ -254,13 +256,13 @@ DbtNodePropRm (
             "%a: Failed to find path %a: %a\n",
             __FUNCTION__,
             DeviceNodeName0,
-            fdt_strerror (NodeIdle)
+            FdtStrerror (NodeIdle)
            )
            );
     return;
   }
 
-  PhandleVal = fdt_get_phandle (Fdt, NodeIdle);
+  PhandleVal = FdtGetPhandle (Fdt, NodeIdle);
   if (PhandleVal <= 0) {
     PhandleVal = fdt_create_phandle (Fdt, NodeIdle);
     if (!PhandleVal) {
@@ -270,7 +272,7 @@ DbtNodePropRm (
               "%a: Failed to create Phandle %s: %a\n",
               __FUNCTION__,
               DeviceNodeName0,
-              fdt_strerror (PhandleVal)
+              FdtStrerror (PhandleVal)
              )
              );
       return;
@@ -279,7 +281,7 @@ DbtNodePropRm (
 
   DEBUG ((DEBUG_INFO, "%a: Phandle : %d\n", __FUNCTION__, PhandleVal));
 
-  Node = fdt_path_offset (Fdt, DeviceNodeName1);
+  Node = FdtPathOffset (Fdt, DeviceNodeName1);
   if (Node <= 0) {
     DEBUG (
            (
@@ -287,15 +289,15 @@ DbtNodePropRm (
             "%a: Failed to find path %s: %a\n",
             __FUNCTION__,
             DeviceNodeName1,
-            fdt_strerror (Node)
+            FdtStrerror (Node)
            )
            );
     return;
   }
 
  #if 1
-  Phandle[0] = cpu_to_fdt32 (PhandleVal);
-  Error      = fdt_setprop (Fdt, Node, PropName, Phandle, sizeof (Phandle));
+  Phandle[0] = CpuToFdt32 (PhandleVal);
+  Error      = FdtSetProp (Fdt, Node, PropName, Phandle, sizeof (Phandle));
   if (Error != 0) {
     DEBUG (
            (
@@ -303,7 +305,7 @@ DbtNodePropRm (
             "%a: Failed to delete property %a: %a\n",
             __FUNCTION__,
             PropName,
-            fdt_strerror (Error)
+            FdtStrerror (Error)
            )
            );
     return;
@@ -488,37 +490,37 @@ DumpCpuDtbStatus (
   const UINT32  *PropU32;
   INT32         len;
 
-  Node    = fdt_path_offset (fdt, "/cpus/cpu4@400");
-  PropU32 = fdt_getprop (fdt, Node, "cpu-idle-states", &len);
-  DEBUG ((DEBUG_INFO, "cpu4 cpu-idle-states : 0x%x 0x%x \n", fdt32_to_cpu (PropU32[0]), fdt32_to_cpu (PropU32[1])));
+  Node    = FdtPathOffset (fdt, "/cpus/cpu4@400");
+  PropU32 = FdtGetProp (fdt, Node, "cpu-idle-states", &len);
+  DEBUG ((DEBUG_INFO, "cpu4 cpu-idle-states : 0x%x 0x%x \n", Fdt32ToCpu (PropU32[0]), Fdt32ToCpu (PropU32[1])));
 
-  Node    = fdt_path_offset (fdt, "/cpus/cpu5@500");
-  PropU32 = fdt_getprop (fdt, Node, "cpu-idle-states", &len);
-  DEBUG ((DEBUG_INFO, "cpu5 cpu-idle-states : 0x%x 0x%x \n", fdt32_to_cpu (PropU32[0]), fdt32_to_cpu (PropU32[1])));
+  Node    = FdtPathOffset (fdt, "/cpus/cpu5@500");
+  PropU32 = FdtGetProp (fdt, Node, "cpu-idle-states", &len);
+  DEBUG ((DEBUG_INFO, "cpu5 cpu-idle-states : 0x%x 0x%x \n", Fdt32ToCpu (PropU32[0]), Fdt32ToCpu (PropU32[1])));
 
-  Node    = fdt_path_offset (fdt, "/cpus/cpu6@600");
-  PropU32 = fdt_getprop (fdt, Node, "cpu-idle-states", &len);
-  DEBUG ((DEBUG_INFO, "cpu6 cpu-idle-states : 0x%x 0x%x \n", fdt32_to_cpu (PropU32[0]), fdt32_to_cpu (PropU32[1])));
+  Node    = FdtPathOffset (fdt, "/cpus/cpu6@600");
+  PropU32 = FdtGetProp (fdt, Node, "cpu-idle-states", &len);
+  DEBUG ((DEBUG_INFO, "cpu6 cpu-idle-states : 0x%x 0x%x \n", Fdt32ToCpu (PropU32[0]), Fdt32ToCpu (PropU32[1])));
 
-  Node    = fdt_path_offset (fdt, "/cpus/cpu7@700");
-  PropU32 = fdt_getprop (fdt, Node, "cpu-idle-states", &len);
-  DEBUG ((DEBUG_INFO, "cpu7 cpu-idle-states : 0x%x 0x%x \n", fdt32_to_cpu (PropU32[0]), fdt32_to_cpu (PropU32[1])));
+  Node    = FdtPathOffset (fdt, "/cpus/cpu7@700");
+  PropU32 = FdtGetProp (fdt, Node, "cpu-idle-states", &len);
+  DEBUG ((DEBUG_INFO, "cpu7 cpu-idle-states : 0x%x 0x%x \n", Fdt32ToCpu (PropU32[0]), Fdt32ToCpu (PropU32[1])));
 
-  Node    = fdt_path_offset (fdt, "/cpus/cpu8@800");
-  PropU32 = fdt_getprop (fdt, Node, "cpu-idle-states", &len);
-  DEBUG ((DEBUG_INFO, "cpu8 cpu-idle-states : 0x%x 0x%x \n", fdt32_to_cpu (PropU32[0]), fdt32_to_cpu (PropU32[1])));
+  Node    = FdtPathOffset (fdt, "/cpus/cpu8@800");
+  PropU32 = FdtGetProp (fdt, Node, "cpu-idle-states", &len);
+  DEBUG ((DEBUG_INFO, "cpu8 cpu-idle-states : 0x%x 0x%x \n", Fdt32ToCpu (PropU32[0]), Fdt32ToCpu (PropU32[1])));
 
-  Node    = fdt_path_offset (fdt, "/cpus/cpu9@900");
-  PropU32 = fdt_getprop (fdt, Node, "cpu-idle-states", &len);
-  DEBUG ((DEBUG_INFO, "cpu9 cpu-idle-states : 0x%x 0x%x \n", fdt32_to_cpu (PropU32[0]), fdt32_to_cpu (PropU32[1])));
+  Node    = FdtPathOffset (fdt, "/cpus/cpu9@900");
+  PropU32 = FdtGetProp (fdt, Node, "cpu-idle-states", &len);
+  DEBUG ((DEBUG_INFO, "cpu9 cpu-idle-states : 0x%x 0x%x \n", Fdt32ToCpu (PropU32[0]), Fdt32ToCpu (PropU32[1])));
 
-  Node    = fdt_path_offset (fdt, "/cpus/cpu10@a00");
-  PropU32 = fdt_getprop (fdt, Node, "cpu-idle-states", &len);
-  DEBUG ((DEBUG_INFO, "cpu10 cpu-idle-states : 0x%x 0x%x \n", fdt32_to_cpu (PropU32[0]), fdt32_to_cpu (PropU32[1])));
+  Node    = FdtPathOffset (fdt, "/cpus/cpu10@a00");
+  PropU32 = FdtGetProp (fdt, Node, "cpu-idle-states", &len);
+  DEBUG ((DEBUG_INFO, "cpu10 cpu-idle-states : 0x%x 0x%x \n", Fdt32ToCpu (PropU32[0]), Fdt32ToCpu (PropU32[1])));
 
-  Node    = fdt_path_offset (fdt, "/cpus/cpu11@b00");
-  PropU32 = fdt_getprop (fdt, Node, "cpu-idle-states", &len);
-  DEBUG ((DEBUG_INFO, "cpu11 cpu-idle-states : 0x%x 0x%x \n", fdt32_to_cpu (PropU32[0]), fdt32_to_cpu (PropU32[1])));
+  Node    = FdtPathOffset (fdt, "/cpus/cpu11@b00");
+  PropU32 = FdtGetProp (fdt, Node, "cpu-idle-states", &len);
+  DEBUG ((DEBUG_INFO, "cpu11 cpu-idle-states : 0x%x 0x%x \n", Fdt32ToCpu (PropU32[0]), Fdt32ToCpu (PropU32[1])));
 }
 
 VOID
@@ -530,64 +532,64 @@ DumpDpuDtbStatus (
   CONST CHAR8  *ProptyValue;
   INT32        len;
 
-  Node        = fdt_path_offset (fdt, DT_NODE_DPU0);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_DPU0);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "DPU0 : %a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_AEU0);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_AEU0);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "AEU0 : %a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_DP0);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_DP0);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "DP0 : %a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_DPU1);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_DPU1);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "DPU1 : %a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_AEU1);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_AEU1);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "AEU1 : %a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_DP1);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_DP1);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "DP1 : %a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_DPU2);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_DPU2);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "DPU2 : %a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_AEU2);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_AEU2);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "AEU2 : %a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_DP2);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_DP2);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "DP2 : %a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_DPU3);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_DPU3);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "DPU3 : %a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_AEU3);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_AEU3);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "AEU3 : %a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_DP3);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_DP3);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "DP3 : %a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_DPU4);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_DPU4);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "DPU4 : %a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_AEU4);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_AEU4);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "AEU4 : %a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_DP4);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_DP4);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "DP4 : %a\n", ProptyValue));
 }
 
@@ -600,75 +602,75 @@ DumpAudioDtbStatus (
   CONST CHAR8  *ProptyValue;
   INT32        len;
 
-  Node        = fdt_path_offset (fdt, DT_NODE_HIFI5);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_HIFI5);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "hifi5 :%a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_MBOX_AP2DSP);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_MBOX_AP2DSP);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "AP2DSP :%a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_MBOX_DSP2AP);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_MBOX_DSP2AP);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "DSP2AP :%a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_AUDSS_CRU);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_AUDSS_CRU);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "CRU :%a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_AUDSS_DMAC);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_AUDSS_DMAC);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "DMAC :%a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_IPB_HDA);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_IPB_HDA);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "IPB HDA :%a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_I2S0);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_I2S0);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "i2s0 :%a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_I2S1);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_I2S1);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "i2s1 :%a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_I2S2);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_I2S2);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "i2s2 :%a\n", ProptyValue));
-  Node        = fdt_path_offset (fdt, DT_NODE_I2S3);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_I2S3);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "i2s3 :%a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_I2S4);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_I2S4);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "i2s4 :%a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_I2S5);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_I2S5);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "i2s5 :%a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_I2S6);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_I2S6);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "i2s6 :%a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_I2S7);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_I2S7);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "i2s7 :%a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_I2S8);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_I2S8);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "i2s8 :%a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_I2S9);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_I2S9);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "i2s9 :%a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_SOUND);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_SOUND);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "sound :%a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_CODEC_ALC5682);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_CODEC_ALC5682);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "alc5628 :%a\n", ProptyValue));
 }
 
@@ -681,9 +683,9 @@ DumpNpuDtbStatus (
   const UINT32  *PropU32;
   INT32        len;
 
-  Node        = fdt_path_offset (fdt, DT_NODE_AIPU);
-  PropU32 = fdt_getprop (fdt, Node, "harvest_info", &len);
-  DEBUG ((DEBUG_INFO, "harvest_info : 0x%x\n", fdt32_to_cpu (PropU32[0])));
+  Node        = FdtPathOffset (fdt, DT_NODE_AIPU);
+  PropU32 = FdtGetProp (fdt, Node, "harvest_info", &len);
+  DEBUG ((DEBUG_INFO, "harvest_info : 0x%x\n", Fdt32ToCpu (PropU32[0])));
 }
 
 VOID
@@ -695,40 +697,40 @@ DumpIspDtbStatus (
   CONST CHAR8  *ProptyValue;
   INT32        len;
 
-  Node        = fdt_path_offset (fdt, DT_NODE_ISP);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_ISP);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "isp : %a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_ISP_CONFIG);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_ISP_CONFIG);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "armcb_config : %a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_ISP_ISPMEM);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_ISP_ISPMEM);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "armcb_ispmem : %a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_MOTOR0);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_MOTOR0);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "moror0@40 : %a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_IMGSENSOR00);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_IMGSENSOR00);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "imgsensor00@34 : %a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_IMGSENSOR01);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_IMGSENSOR01);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "imgsensor01@38 : %a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_IMGSENSOR02);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_IMGSENSOR02);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "imgsensor02@36 : %a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_IMGSENSOR03);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_IMGSENSOR03);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "imgsensor03@3a : %a\n", ProptyValue));
 
-  Node        = fdt_path_offset (fdt, DT_NODE_CIX_VI_HW);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_CIX_VI_HW);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "cix_vi_hw : %a\n", ProptyValue));
 }
 
@@ -747,13 +749,13 @@ DumpDtbStatusSi (
   DumpNpuDtbStatus (fdt);
   DumpIspDtbStatus (fdt);
 
-  Node        = fdt_path_offset (fdt, DT_NODE_PCIEX8_RC);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_PCIEX8_RC);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "pcie X8 : %a\n", ProptyValue));
 
-  // Node    = fdt_path_offset (fdt, "/soc@0/uart@040d0000");
-  // PropU32 = fdt_getprop (fdt, Node, "interrupts", &len);
-  // DEBUG ((DEBUG_INFO, "uart2 interrupts : 0x%x 0x%x 0x%x\n", fdt32_to_cpu (PropU32[0]), fdt32_to_cpu (PropU32[1]), fdt32_to_cpu (PropU32[2])));
+  // Node    = FdtPathOffset (fdt, "/soc@0/uart@040d0000");
+  // PropU32 = FdtGetProp (fdt, Node, "interrupts", &len);
+  // DEBUG ((DEBUG_INFO, "uart2 interrupts : 0x%x 0x%x 0x%x\n", Fdt32ToCpu (PropU32[0]), Fdt32ToCpu (PropU32[1]), Fdt32ToCpu (PropU32[2])));
 }
 
 EFI_STATUS
@@ -766,16 +768,16 @@ UpdateDtbSi (
   INT32       ret;
   UINT32      PaddSize;
 
-  ret = fdt_check_header (fdt) || fdt_check_header_ext_si (fdt);
+  ret = FdtCheckHeader (fdt) || fdt_check_header_ext_si (fdt);
   if (ret) {
     DEBUG ((EFI_D_ERROR, "ERROR: Invalid device tree header ...\n"));
     return EFI_NOT_FOUND;
   }
 
   /* Add padding to make space for new nodes and properties. */
-  PaddSize = ADD_OF (fdt_totalsize (fdt), DTB_PAD_SIZE);
+  PaddSize = ADD_OF (FdtTotalSize (fdt), DTB_PAD_SIZE);
 
-  ret = fdt_open_into (fdt, fdt, PaddSize);
+  ret = FdtOpenInto (fdt, fdt, PaddSize);
   if (ret != 0) {
     DEBUG ((EFI_D_ERROR, "ERROR: Failed to move/resize dtb buffer ...\n"));
     return EFI_BAD_BUFFER_SIZE;
@@ -783,12 +785,12 @@ UpdateDtbSi (
 
   Status = UpdateDtbStatus (fdt);
 
-  ret = fdt_pack (fdt);
+  ret = FdtPack (fdt);
   if (ret != 0) {
     DEBUG ((EFI_D_ERROR, "ERROR: Failed to pack dtb ...\n"));
     return EFI_ABORTED;
   }
 
-  *ImageSize = fdt_totalsize (fdt);
+  *ImageSize = FdtTotalSize (fdt);
   return EFI_SUCCESS;
 }

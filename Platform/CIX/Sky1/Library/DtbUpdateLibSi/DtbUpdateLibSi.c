@@ -4,8 +4,7 @@
  **/
 
 #include "DtbUpdate.h"
-#include <libfdt.h>
-#include <fdt.h>
+#include <Library/FdtLib.h>
 #include <Library/HwHarvestLib.h>
 #include <Library/DtbCommonLib.h>
 #include <Protocol/PlatformConfigParamsManageProtocol.h>
@@ -56,18 +55,18 @@ HwHarvestFdtDelPath (
   INT32  Node;
   INT32  Rc;
 
-  Node = fdt_path_offset (Fdt, Path);
+  Node = FdtPathOffset (Fdt, Path);
   if (Node < 0) {
     return;
   }
 
-  Rc = fdt_del_node (Fdt, Node);
+  Rc = FdtDelNode (Fdt, Node);
   if (Rc < 0) {
     DEBUG ((
       DEBUG_ERROR,
       "HwHarvest: fdt_del_node '%a' failed: %a\n",
       Path,
-      fdt_strerror (Rc)
+      FdtStrerror (Rc)
       ));
   } else {
     DEBUG ((DEBUG_INFO, "HwHarvest: deleted '%a'\n", Path));
@@ -87,7 +86,7 @@ HwHarvestPruneFdtByCpuHarvest (
   UINTN   Index;
   UINT32  CoreMask;
 
-  if (fdt_path_offset (Fdt, "/") < 0) {
+  if (FdtPathOffset (Fdt, "/") < 0) {
     DEBUG ((DEBUG_ERROR, "HwHarvest: FDT root not found, skip CPU prune\n"));
     return;
   }
@@ -134,20 +133,22 @@ NpuHarvest (
   )
 {
   INT32  Node;
+  UINT32  FdtValue;
   INT32  Rc;
 
-  Node = fdt_path_offset (fdt, NodePath);
+  Node = FdtPathOffset (fdt, NodePath);
   if (Node < 0) {
     DEBUG (
            (DEBUG_ERROR, "%a: failed to locate DT path '%a': %a\n",
-            __FUNCTION__, NodePath, fdt_strerror (Node))
+            __FUNCTION__, NodePath, FdtStrerror (Node))
            );
     return;
   }
 
-  Rc = fdt_setprop_cell (fdt, Node, "core_mask", HarvestInfoValue);
+  FdtValue = CpuToFdt32 (HarvestInfoValue);
+  Rc = FdtSetProp (fdt, Node, "core_mask", &FdtValue, sizeof (FdtValue));
   if (Rc < 0) {
-    DEBUG ((DEBUG_ERROR, "%a: failed to set status to 'disabled' on '%a': %a\n", __FUNCTION__, NodePath, fdt_strerror (Rc)));
+    DEBUG ((DEBUG_ERROR, "%a: failed to set status to 'disabled' on '%a': %a\n", __FUNCTION__, NodePath, FdtStrerror (Rc)));
   }
 }
 
@@ -161,19 +162,21 @@ UpdateDtbNodePropertyValue (
 {
   INT32  Node;
   INT32  Rc;
+  UINT32  FdtValue;
 
-  Node = fdt_path_offset (fdt, NodePath);
+  Node = FdtPathOffset (fdt, NodePath);
   if (Node < 0) {
     DebugPrint(DEBUG_ERROR, "%a: failed to locate DT path '%a': %a\n",
-            __FUNCTION__, NodePath, fdt_strerror (Node));
+            __FUNCTION__, NodePath, FdtStrerror (Node));
     return;
   }
 
   DebugPrint (DEBUG_INFO, "set %a to 0x%X on '%a'\n", PropertyName, PropertyValue, NodePath);
 
-  Rc = fdt_setprop_u32 (fdt, Node, PropertyName, PropertyValue);
+  FdtValue = CpuToFdt32 (PropertyValue);
+  Rc = FdtSetProp (fdt, Node, PropertyName, &FdtValue, sizeof (FdtValue));
   if (Rc < 0) {
-    DebugPrint (DEBUG_ERROR, "%a: failed to set %a to 0x%X on '%a': %a\n", __FUNCTION__, PropertyName, PropertyValue, NodePath, fdt_strerror (Rc));
+    DebugPrint (DEBUG_ERROR, "%a: failed to set %a to 0x%X on '%a': %a\n", __FUNCTION__, PropertyName, PropertyValue, NodePath, FdtStrerror (Rc));
   }
 }
 
@@ -188,18 +191,18 @@ UpdateDtbNodePropertyString (
   INT32  Node;
   INT32  Rc;
 
-  Node = fdt_path_offset (fdt, NodePath);
+  Node = FdtPathOffset (fdt, NodePath);
   if (Node < 0) {
     DEBUG (
            (DEBUG_ERROR, "%a: failed to locate DT path '%a': %a\n",
-            __FUNCTION__, NodePath, fdt_strerror (Node))
+            __FUNCTION__, NodePath, FdtStrerror (Node))
            );
     return;
   }
 
-  Rc = fdt_setprop_string (fdt, Node, PropertyName, PropertyValue);
+  Rc = FdtSetPropString (fdt, Node, PropertyName, PropertyValue);
   if (Rc < 0) {
-    DEBUG ((DEBUG_ERROR, "%a: failed to set %a to %a on '%a': %a\n", __FUNCTION__, PropertyName, PropertyValue, NodePath, fdt_strerror (Rc)));
+    DEBUG ((DEBUG_ERROR, "%a: failed to set %a to %a on '%a': %a\n", __FUNCTION__, PropertyName, PropertyValue, NodePath, FdtStrerror (Rc)));
   }
 }
 
@@ -456,8 +459,8 @@ DumpDpuDtbStatusSilicon (
 
   UINT8        Count = sizeof(DpuDtbNodes)/sizeof(DpuDtbNodes[0]);
   for (UINT8 i = 0; i < Count; i++) {
-    Node        = fdt_path_offset (fdt, DpuDtbNodes[i]);
-    ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+    Node        = FdtPathOffset (fdt, DpuDtbNodes[i]);
+    ProptyValue = FdtGetProp (fdt, Node, "status", &len);
     if((ProptyValue == NULL)||(len < 0)) {
       DEBUG ((DEBUG_ERROR, "%a fdt_getprop ERROR\n", __FUNCTION__));
     }else {
@@ -498,8 +501,8 @@ DumpAudioDtbStatusSilicon (
 
   UINT8        Count = sizeof(AudioDtbNodes)/sizeof(AudioDtbNodes[0]);
   for (UINT8 i = 0; i < Count; i++) {
-    Node        = fdt_path_offset (fdt, AudioDtbNodes[i]);
-    ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+    Node        = FdtPathOffset (fdt, AudioDtbNodes[i]);
+    ProptyValue = FdtGetProp (fdt, Node, "status", &len);
     if((ProptyValue == NULL)||(len < 0)) {
       DEBUG ((DEBUG_ERROR, "%a fdt_getprop ERROR\n", __FUNCTION__));
     }else {
@@ -519,12 +522,12 @@ DumpNpuDtbStatusSilicon (
   const UINT32  *PropU32;
   INT32        len;
 
-  Node        = fdt_path_offset (fdt, DT_NODE_AIPU);
-  PropU32 = fdt_getprop (fdt, Node, "core_mask", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_AIPU);
+  PropU32 = FdtGetProp (fdt, Node, "core_mask", &len);
   if((PropU32 == NULL)||(len < 0)) {
     DEBUG ((DEBUG_ERROR, "%a fdt_getprop ERROR\n", __FUNCTION__));
   }else {
-    DEBUG ((DEBUG_INFO, "core_mask : 0x%x\n", fdt32_to_cpu (PropU32[0])));
+    DEBUG ((DEBUG_INFO, "core_mask : 0x%x\n", Fdt32ToCpu (PropU32[0])));
   }
 
 }
@@ -551,8 +554,8 @@ DumpIspDtbStatusSilicon (
   INT32        len;
   UINT8        Count = sizeof(IspDtbNodes)/sizeof(IspDtbNodes[0]);
   for (UINT8 i = 0; i < Count; i++) {
-    Node        = fdt_path_offset (fdt, IspDtbNodes[i]);
-    ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+    Node        = FdtPathOffset (fdt, IspDtbNodes[i]);
+    ProptyValue = FdtGetProp (fdt, Node, "status", &len);
     if((ProptyValue == NULL)||(len < 0)) {
       DEBUG ((DEBUG_ERROR, "%a fdt_getprop ERROR\n", __FUNCTION__));
     }else {
@@ -578,13 +581,13 @@ DumpDtbStatusSi (
   DumpNpuDtbStatusSilicon (fdt);
   DumpIspDtbStatusSilicon (fdt);
 
-  Node        = fdt_path_offset (fdt, DT_NODE_PCIEX8_RC);
-  ProptyValue = fdt_getprop (fdt, Node, "status", &len);
+  Node        = FdtPathOffset (fdt, DT_NODE_PCIEX8_RC);
+  ProptyValue = FdtGetProp (fdt, Node, "status", &len);
   DEBUG ((DEBUG_INFO, "pcie X8 : %a\n", ProptyValue));
 
-  // Node    = fdt_path_offset (fdt, "/soc@0/uart@040d0000");
-  // PropU32 = fdt_getprop (fdt, Node, "interrupts", &len);
-  // DEBUG ((DEBUG_INFO, "uart2 interrupts : 0x%x 0x%x 0x%x\n", fdt32_to_cpu (PropU32[0]), fdt32_to_cpu (PropU32[1]), fdt32_to_cpu (PropU32[2])));
+  // Node    = FdtPathOffset (fdt, "/soc@0/uart@040d0000");
+  // PropU32 = FdtGetProp (fdt, Node, "interrupts", &len);
+  // DEBUG ((DEBUG_INFO, "uart2 interrupts : 0x%x 0x%x 0x%x\n", Fdt32ToCpu (PropU32[0]), Fdt32ToCpu (PropU32[1]), Fdt32ToCpu (PropU32[2])));
 }
 
 EFI_STATUS
@@ -597,29 +600,32 @@ UpdateDtbSi (
   INT32       ret;
   UINT32      PaddSize;
 
-  ret = fdt_check_header (fdt) || fdt_check_header_ext_si (fdt);
+  ret = FdtCheckHeader (fdt) || fdt_check_header_ext_si (fdt);
   if (ret) {
     DEBUG ((EFI_D_ERROR, "ERROR: Invalid device tree header ...\n"));
     return EFI_NOT_FOUND;
   }
 
   /* Add padding to make space for new nodes and properties. */
-  PaddSize = ADD_OF (fdt_totalsize (fdt), DTB_PAD_SIZE);
+  PaddSize = ADD_OF (FdtTotalSize (fdt), DTB_PAD_SIZE);
 
-  ret = fdt_open_into (fdt, fdt, PaddSize);
+  ret = FdtOpenInto (fdt, fdt, PaddSize);
   if (ret != 0) {
     DEBUG ((EFI_D_ERROR, "ERROR: Failed to move/resize dtb buffer ...\n"));
     return EFI_BAD_BUFFER_SIZE;
   }
 
   Status = UpdateDtbStatus (fdt);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
 
-  ret = fdt_pack (fdt);
+  ret = FdtPack (fdt);
   if (ret != 0) {
     DEBUG ((EFI_D_ERROR, "ERROR: Failed to pack dtb ...\n"));
     return EFI_ABORTED;
   }
 
-  *ImageSize = fdt_totalsize (fdt);
+  *ImageSize = FdtTotalSize (fdt);
   return EFI_SUCCESS;
 }

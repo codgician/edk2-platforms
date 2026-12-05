@@ -33,15 +33,24 @@
   Logo.bmp
   MdeModulePkg/Logo/Logo.c
   Logo.idf
+  MdeModulePkg/Logo/Logo.h
+  MdeModulePkg/Logo/LogoImageId.c
 
 [Packages]
   MdeModulePkg/MdeModulePkg.dec
   MdePkg/MdePkg.dec
 
 [LibraryClasses]
+  BmpSupportLib
+  DebugLib
+  DxeServicesLib
+  MemoryAllocationLib
+  PcdLib
   UefiBootServicesTableLib
   UefiDriverEntryPoint
-  DebugLib
+
+[Pcd]
+  gEfiMdeModulePkgTokenSpaceGuid.PcdLogoFileGuid ## CONSUMES
 
 [Protocols]
   gEfiHiiDatabaseProtocolGuid        ## CONSUMES

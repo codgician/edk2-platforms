@@ -11,8 +11,7 @@
  #include <Library/BaseLib.h>
  #include <Library/DebugLib.h>
  #include <Library/BaseMemoryLib.h>
-#include <libfdt.h>
-#include <fdt.h>
+#include <Library/FdtLib.h>
 
 #define ADD_OF(a, b)       (MAX_UINT32 - b > a) ? (a + b) : 0
 #define CHECK_ADD64(a, b)  ((MAX_UINT64 - b < a) ? TRUE : FALSE)
@@ -27,10 +26,10 @@ fdt_alloc_phandle (
 
   Phandle = 0;
 
-  for (Offset = fdt_next_node (Fdt, -1, NULL); Offset >= 0;
-       Offset = fdt_next_node (Fdt, Offset, NULL))
+  for (Offset = FdtNextNode (Fdt, -1, NULL); Offset >= 0;
+       Offset = FdtNextNode (Fdt, Offset, NULL))
   {
-    Phandle = MAX (Phandle, fdt_get_phandle (Fdt, Offset));
+    Phandle = MAX (Phandle, FdtGetPhandle (Fdt, Offset));
   }
 
   return Phandle + 1;
@@ -46,12 +45,13 @@ fdt_set_phandle (
 {
   INT32  Ret;
 
-  Ret = fdt_setprop_cell (Fdt, NodeOffset, "phandle", Phandle);
+  Phandle = CpuToFdt32 (Phandle);
+  Ret = FdtSetProp (Fdt, NodeOffset, "phandle", &Phandle, sizeof (Phandle));
   if (Ret < 0) {
     return Ret;
   }
 
-  Ret = fdt_setprop_cell (Fdt, NodeOffset, "linux,phandle", Phandle);
+  Ret = FdtSetProp (Fdt, NodeOffset, "linux,phandle", &Phandle, sizeof (Phandle));
 
   return Ret;
 }
@@ -64,7 +64,7 @@ fdt_create_phandle (
 {
   INT32  Phandle, Ret;
 
-  Phandle = fdt_get_phandle (Fdt, NodeOffset);
+  Phandle = FdtGetPhandle (Fdt, NodeOffset);
   if (Phandle == 0) {
     Phandle = fdt_alloc_phandle (Fdt);
     Ret     = fdt_set_phandle (Fdt, NodeOffset, Phandle);
@@ -76,7 +76,7 @@ fdt_create_phandle (
               "%a: Can't set phandle %d: %a\n",
               __FUNCTION__,
               Phandle,
-              fdt_strerror (Ret)
+              FdtStrerror (Ret)
              )
              );
       return 0;
@@ -96,23 +96,13 @@ fdt_check_header_ext (
 
   fdt_start = (UINT64)fdt;
 
-  if (fdt_start + fdt_totalsize (fdt) <= fdt_start) {
+  if (fdt_start + FdtTotalSize (fdt) <= fdt_start) {
     return FDT_ERR_BADOFFSET;
   }
 
-  fdt_end = fdt_start + fdt_totalsize (fdt);
+  fdt_end = fdt_start + FdtTotalSize (fdt);
 
-  if (!(sum = ADD_OF (fdt_off_dt_struct (fdt), fdt_size_dt_struct (fdt)))) {
-    return FDT_ERR_BADOFFSET;
-  } else {
-    if (CHECK_ADD64 (fdt_start, sum)) {
-      return FDT_ERR_BADOFFSET;
-    } else if (fdt_start + sum > fdt_end) {
-      return FDT_ERR_BADOFFSET;
-    }
-  }
-
-  if (!(sum = ADD_OF (fdt_off_dt_strings (fdt), fdt_size_dt_strings (fdt)))) {
+  if (!(sum = ADD_OF (FdtOffsetDtStruct (fdt), FdtSizeDtStruct (fdt)))) {
     return FDT_ERR_BADOFFSET;
   } else {
     if (CHECK_ADD64 (fdt_start, sum)) {
@@ -122,7 +112,17 @@ fdt_check_header_ext (
     }
   }
 
-  if (fdt_start + fdt_off_mem_rsvmap (fdt) > fdt_end) {
+  if (!(sum = ADD_OF (FdtOffsetDtStrings (fdt), FdtSizeDtStrings (fdt)))) {
+    return FDT_ERR_BADOFFSET;
+  } else {
+    if (CHECK_ADD64 (fdt_start, sum)) {
+      return FDT_ERR_BADOFFSET;
+    } else if (fdt_start + sum > fdt_end) {
+      return FDT_ERR_BADOFFSET;
+    }
+  }
+
+  if (fdt_start + FdtOffsetMemRsvmap (fdt) > fdt_end) {
     return FDT_ERR_BADOFFSET;
   }
 
@@ -138,18 +138,18 @@ EnableDtbNode (
   INT32  Node;
   INT32  Rc;
 
-  Node = fdt_path_offset (fdt, NodePath);
+  Node = FdtPathOffset (fdt, NodePath);
   if (Node < 0) {
     DEBUG (
            (DEBUG_ERROR, "%a: failed to locate DT path '%a': %a\n",
-            __FUNCTION__, NodePath, fdt_strerror (Node))
+            __FUNCTION__, NodePath, FdtStrerror (Node))
            );
     return;
   }
 
-  Rc = fdt_setprop_string (fdt, Node, "status", "okay");
+  Rc = FdtSetPropString (fdt, Node, "status", "okay");
   if (Rc < 0) {
-    DEBUG ((DEBUG_ERROR, "%a: failed to set status to 'disabled' on '%a': %a\n", __FUNCTION__, NodePath, fdt_strerror (Rc)));
+    DEBUG ((DEBUG_ERROR, "%a: failed to set status to 'disabled' on '%a': %a\n", __FUNCTION__, NodePath, FdtStrerror (Rc)));
   }
 }
 
@@ -163,18 +163,18 @@ DisableDtbNode (
   INT32  Node;
   INT32  Rc;
 
-  Node = fdt_path_offset (fdt, NodePath);
+  Node = FdtPathOffset (fdt, NodePath);
   if (Node < 0) {
     DEBUG (
            (DEBUG_ERROR, "%a: failed to locate DT path '%a': %a\n",
-            __FUNCTION__, NodePath, fdt_strerror (Node))
+            __FUNCTION__, NodePath, FdtStrerror (Node))
            );
     return;
   }
 
-  Rc = fdt_setprop_string (fdt, Node, "status", "disabled");
+  Rc = FdtSetPropString (fdt, Node, "status", "disabled");
   if (Rc < 0) {
-    DEBUG ((DEBUG_ERROR, "%a: failed to set status to 'disabled' on '%a': %a\n", __FUNCTION__, NodePath, fdt_strerror (Rc)));
+    DEBUG ((DEBUG_ERROR, "%a: failed to set status to 'disabled' on '%a': %a\n", __FUNCTION__, NodePath, FdtStrerror (Rc)));
   }
 }
 
@@ -191,7 +191,7 @@ DbtNodePropRm (
   INT32  Node, NodeIdle;
   INT32  PhandleVal, Phandle[2] = { 0, 0 }, Error;
 
-  NodeIdle = fdt_path_offset (Fdt, DeviceNodeName0);
+  NodeIdle = FdtPathOffset (Fdt, DeviceNodeName0);
   if (NodeIdle <= 0) {
     DEBUG (
            (
@@ -199,13 +199,13 @@ DbtNodePropRm (
             "%a: Failed to find path %a: %a\n",
             __FUNCTION__,
             DeviceNodeName0,
-            fdt_strerror (NodeIdle)
+            FdtStrerror (NodeIdle)
            )
            );
     return;
   }
 
-  PhandleVal = fdt_get_phandle (Fdt, NodeIdle);
+  PhandleVal = FdtGetPhandle (Fdt, NodeIdle);
   if (PhandleVal <= 0) {
     PhandleVal = fdt_create_phandle (Fdt, NodeIdle);
     if (!PhandleVal) {
@@ -215,7 +215,7 @@ DbtNodePropRm (
               "%a: Failed to create Phandle %s: %a\n",
               __FUNCTION__,
               DeviceNodeName0,
-              fdt_strerror (PhandleVal)
+              FdtStrerror (PhandleVal)
              )
              );
       return;
@@ -224,7 +224,7 @@ DbtNodePropRm (
 
   DEBUG ((DEBUG_INFO, "%a: Phandle : %d\n", __FUNCTION__, PhandleVal));
 
-  Node = fdt_path_offset (Fdt, DeviceNodeName1);
+  Node = FdtPathOffset (Fdt, DeviceNodeName1);
   if (Node <= 0) {
     DEBUG (
            (
@@ -232,15 +232,15 @@ DbtNodePropRm (
             "%a: Failed to find path %s: %a\n",
             __FUNCTION__,
             DeviceNodeName1,
-            fdt_strerror (Node)
+            FdtStrerror (Node)
            )
            );
     return;
   }
 
  #if 1
-  Phandle[0] = cpu_to_fdt32 (PhandleVal);
-  Error      = fdt_setprop (Fdt, Node, PropName, Phandle, sizeof (Phandle));
+  Phandle[0] = CpuToFdt32 (PhandleVal);
+  Error      = FdtSetProp (Fdt, Node, PropName, Phandle, sizeof (Phandle));
   if (Error != 0) {
     DEBUG (
            (
@@ -248,7 +248,7 @@ DbtNodePropRm (
             "%a: Failed to delete property %a: %a\n",
             __FUNCTION__,
             PropName,
-            fdt_strerror (Error)
+            FdtStrerror (Error)
            )
            );
     return;

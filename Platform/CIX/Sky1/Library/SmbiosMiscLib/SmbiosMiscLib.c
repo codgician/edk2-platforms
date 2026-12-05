@@ -169,7 +169,7 @@ OemGetCacheInformation (
   UINT8                              BCoreNum  = 0;
   UINT8                              LCoreNum  = 0;
   UINT8                              CpuCoreNum;
-  UINT16                             CacheSize, MaximumCacheSize;
+  UINT32                             CacheSize, MaximumCacheSize, CoreCacheSize;
   UINT32                             CpuCoreMask;
   UINT32                             MaxCpuCoreNum;
   UINT32                             i;
@@ -219,21 +219,30 @@ OemGetCacheInformation (
       }
     }
 
-    if (CacheLevel == 1) {
-      MaximumCacheSize = BCoreNum*SmbiosCacheTable->MaximumCacheSize+LCoreNum*LITTLE_CORE_L1_CACHE_SIZE;
-      CacheSize        = VBCoreNum*SmbiosCacheTable->MaximumCacheSize+VLCoreNum*LITTLE_CORE_L1_CACHE_SIZE;
-    } else if (CacheLevel == 2) {
-      MaximumCacheSize = BCoreNum*SmbiosCacheTable->MaximumCacheSize;
-      CacheSize        = VBCoreNum*SmbiosCacheTable->MaximumCacheSize;
-    } else {
-      MaximumCacheSize = SmbiosCacheTable->MaximumCacheSize;
-      CacheSize        = SmbiosCacheTable->MaximumCacheSize;
+    CoreCacheSize = SmbiosCacheTable->MaximumCacheSize.Size;
+    if (SmbiosCacheTable->MaximumCacheSize.Granularity64K != 0) {
+      CoreCacheSize *= 64;
     }
 
-    SmbiosCacheTable->MaximumCacheSize  = MaximumCacheSize;
-    SmbiosCacheTable->InstalledSize     = CacheSize;
-    SmbiosCacheTable->MaximumCacheSize2 = MaximumCacheSize;
-    SmbiosCacheTable->InstalledSize2    = CacheSize;
+    if (CacheLevel == 1) {
+      MaximumCacheSize = BCoreNum * CoreCacheSize + LCoreNum * LITTLE_CORE_L1_CACHE_SIZE;
+      CacheSize        = VBCoreNum * CoreCacheSize + VLCoreNum * LITTLE_CORE_L1_CACHE_SIZE;
+    } else if (CacheLevel == 2) {
+      MaximumCacheSize = BCoreNum * CoreCacheSize;
+      CacheSize        = VBCoreNum * CoreCacheSize;
+    } else {
+      MaximumCacheSize = CoreCacheSize;
+      CacheSize        = CoreCacheSize;
+    }
+
+    SmbiosCacheTable->MaximumCacheSize.Granularity64K = MaximumCacheSize > SMBIOS_CACHE_SIZE_MAX_SIZE_1K_GRANULARITY;
+    SmbiosCacheTable->MaximumCacheSize.Size = SmbiosCacheTable->MaximumCacheSize.Granularity64K ? MaximumCacheSize / 64 : MaximumCacheSize;
+    SmbiosCacheTable->InstalledSize.Granularity64K = CacheSize > SMBIOS_CACHE_SIZE_MAX_SIZE_1K_GRANULARITY;
+    SmbiosCacheTable->InstalledSize.Size = SmbiosCacheTable->InstalledSize.Granularity64K ? CacheSize / 64 : CacheSize;
+    SmbiosCacheTable->MaximumCacheSize2.Granularity64K = 0;
+    SmbiosCacheTable->MaximumCacheSize2.Size = MaximumCacheSize;
+    SmbiosCacheTable->InstalledSize2.Granularity64K = 0;
+    SmbiosCacheTable->InstalledSize2.Size = CacheSize;
   }
 
   SmbiosCacheTable->CacheConfiguration = (CacheModeVariesWithAddress << CACHE_OPERATION_MODE_SHIFT) |

@@ -30,6 +30,9 @@
   DynamicTablesPkg/DynamicTablesPkg.dec
 
 [LibraryClasses]
+  MetadataHandlerLib
+  MetadataObjLib
+  MemoryAllocationLib
   PrintLib
   TableHelperLib
   UefiBootServicesTableLib

@@ -5,8 +5,7 @@
 
 #include "DtbUpdateDxe.h"
 #include <Library/DtbUpdateLibSi.h>
-#include <libfdt.h>
-#include <fdt.h>
+#include <Library/FdtLib.h>
 
 STATIC
 VOID

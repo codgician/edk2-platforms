@@ -24,6 +24,7 @@
   ArmPkg/ArmPkg.dec
   MdeModulePkg/MdeModulePkg.dec
   MdePkg/MdePkg.dec
+  UefiCpuPkg/UefiCpuPkg.dec
   Platform/CIX/Sky1/Sky1.dec
 
 [LibraryClasses]

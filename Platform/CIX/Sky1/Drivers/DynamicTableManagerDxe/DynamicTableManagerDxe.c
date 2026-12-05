@@ -20,6 +20,7 @@
 #include <ConfigurationManagerHelper.h>
 #include <DeviceTreeTableGenerator.h>
 #include <Library/TableHelperLib.h>
+#include <Library/MetadataHandlerLib.h>
 #include <Protocol/ConfigurationManagerProtocol.h>
 #include <Protocol/DynamicTableFactoryProtocol.h>
 #include <SmbiosTableGenerator.h>
@@ -602,6 +603,7 @@ DynamicTableManagerDxeInitialize (
   EDKII_CONFIGURATION_MANAGER_PROTOCOL   *CfgMgrProtocol;
   CM_STD_OBJ_CONFIGURATION_MANAGER_INFO  *CfgMfrInfo;
   EDKII_DYNAMIC_TABLE_FACTORY_PROTOCOL   *TableFactoryProtocol;
+  METADATA_ROOT_HANDLE                   MetadataRoot;
 
   // Locate the Dynamic Table Factory
   Status = gBS->LocateProtocol (
@@ -673,7 +675,13 @@ DynamicTableManagerDxeInitialize (
        Status
       )
       );
+    return Status;
   }
+
+  MetadataRoot = TableFactoryProtocol->GetMetadataRoot ();
+  Status = MetadataHandlerValidate (MetadataRoot);
+  MetadataFreeHandle (MetadataRoot);
+  ASSERT_EFI_ERROR (Status);
 
   return Status;
 }
