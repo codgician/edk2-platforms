@@ -471,6 +471,12 @@ TEEC_InvokeCommand (
     // Never nested in a command; no parameters, no shared memory.
     TestRequire (Session->session_id == 7 && !mCommandBusy);
     TestRequire (Operation->paramTypes == TEEC_PARAM_TYPES (TEEC_NONE, TEEC_NONE, TEEC_NONE, TEEC_NONE));
+    if (Mock.ClientDiagnostics.Broken) {
+      // The real client refuses at its entry check: no SMC, no TA.
+      *Origin = TEEC_ORIGIN_API;
+      return TEEC_ERROR_BAD_PARAMETERS;
+    }
+
     Mock.TaRevokes++;
     *Origin = Mock.TaRevokeOrigin;
     return Mock.TaRevokeResult;
