@@ -26,7 +26,15 @@ EFI_STATUS                   TestAcpiLocateResult;
 EFI_STATUS                   TestAcpiInstallResult;
 BOOLEAN                      TestAcpiCopyHidden;
 UINTN                        TestAcpiUninstalls;
-CHAR8                        TestStatusVariable[256];
+CHAR8                        TestStatusVariable[320];
+BOOLEAN                      TestSizeAtCapacity;
+TEEC_Result                  TestProbeInvokeResult;
+UINT32                       TestProbeResponseCode;
+UINT32                       TestProbeTestResult;
+UINT8                        TestProbeData[16];
+UINT16                       TestProbeDataSize;
+UINT16                       TestProbeDataSizeSkew;
+UINTN                        TestProbes;
 STATIC EFI_SYSTEM_TABLE      mSystemTable;
 EFI_SYSTEM_TABLE             *gST = &mSystemTable;
 STATIC EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL mConOut;
@@ -131,7 +139,7 @@ MockSetVariable (
 {
   TestRequire (!InEbsPath ());
   TestRequire (Attributes == (EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS));
-  TestRequire (Size != 0 && Size < 256);
+  TestRequire (Size != 0 && Size < sizeof (TestStatusVariable));
   TestRequire (memcmp (Name, FTPM_STATUS_VARIABLE, sizeof (FTPM_STATUS_VARIABLE)) == 0);
   TestRequire (Guid == &gCixFtpmInitProtocolGuid);
   TestLastDiagnosticCommands = mCommands;
@@ -426,6 +434,43 @@ OpteeClientCloseSession (
   return TestCloseResult;
 }
 
+/**
+  Answer TPM2_GetTestResult: outData, then testResult. An upstream optee_ftpm
+  TA (TestSizeAtCapacity) writes the reply but leaves the memref size alone.
+**/
+STATIC
+TEEC_Result
+ProbeReply (
+  TEEC_Operation  *Operation,
+  uint32_t        *Origin
+  )
+{
+  UINT8   *Reply = Operation->params[1].tmpref.buffer;
+  UINT32  Size;
+
+  // Before publication, at full capacity, through the fixed response buffer.
+  TestRequire (!TestAtEbs && TestProtocol == NULL && mCommands == 0);
+  TestRequire (Operation->params[0].tmpref.size == 10 && Operation->params[1].tmpref.size == TEST_TPM_MAX);
+  TestRequire (Reply == mResponseBuffer && IsZeroBuffer (Reply, TEST_TPM_MAX));
+  TestRequire (TestProbeDataSize <= sizeof (TestProbeData));
+  TestProbes++;
+  Size = (TestProbeResponseCode == TPM_RC_SUCCESS) ? 16 + TestProbeDataSize : 10;
+  TestHeader (Reply, TPM_ST_NO_SESSIONS, Size);
+  WriteUnaligned32 ((UINT32 *)(Reply + 6), SwapBytes32 (TestProbeResponseCode));
+  if (TestProbeResponseCode == TPM_RC_SUCCESS) {
+    WriteUnaligned16 ((UINT16 *)(Reply + 10), SwapBytes16 ((UINT16)(TestProbeDataSize + TestProbeDataSizeSkew)));
+    memcpy (Reply + 12, TestProbeData, TestProbeDataSize);
+    WriteUnaligned32 ((UINT32 *)(Reply + 12 + TestProbeDataSize), SwapBytes32 (TestProbeTestResult));
+  }
+
+  if (!TestSizeAtCapacity) {
+    Operation->params[1].tmpref.size = Size;
+  }
+
+  *Origin = TEEC_ORIGIN_TRUSTED_APP;
+  return TestProbeInvokeResult;
+}
+
 TEEC_Result
 TEEC_InvokeCommand (
   TEEC_Session    *Session,
@@ -443,6 +488,10 @@ TEEC_InvokeCommand (
                                                           TEEC_NONE
                                                           )
                );
+  if (SwapBytes32 (ReadUnaligned32 ((UINT32 *)((UINT8 *)Operation->params[0].tmpref.buffer + 6))) == TPM_CC_GetTestResult) {
+    return ProbeReply (Operation, Origin);
+  }
+
   TestInvocations++;
   TestSavedCommand      = Operation->params[0].tmpref.buffer;
   TestSavedResponse     = Operation->params[1].tmpref.buffer;
@@ -510,8 +559,11 @@ TEEC_InvokeCommand (
           TestResponseBytes < TestSavedResponseSize ?
           TestResponseBytes : TestSavedResponseSize
           );
-  Operation->params[1].tmpref.size = TestReturnedSize;
-  *Origin                          = TEEC_ORIGIN_TRUSTED_APP;
+  if (!TestSizeAtCapacity) {
+    Operation->params[1].tmpref.size = TestReturnedSize;
+  }
+
+  *Origin = TEEC_ORIGIN_TRUSTED_APP;
   return TestInvokeResult;
 }
 
@@ -638,6 +690,21 @@ TestReset (
   memset (mOpenOrigins, 0, sizeof (mOpenOrigins));
   mPublishStatus               = EFI_SUCCESS;
   mStartFailureWarned          = FALSE;
+  mProbed                      = FALSE;
+  mProbeFailed                 = FALSE;
+  mProbeResult                 = 0;
+  mProbeOrigin                 = 0;
+  mProbeCode                   = 0;
+  mProbeDataSize               = 0;
+  memset (mProbeData, 0, sizeof (mProbeData));
+  TestSizeAtCapacity           = FALSE;
+  TestProbeInvokeResult        = TEEC_SUCCESS;
+  TestProbeResponseCode        = TPM_RC_SUCCESS;
+  TestProbeTestResult          = TPM_RC_SUCCESS;
+  TestProbeDataSize            = 0;
+  TestProbeDataSizeSkew        = 0;
+  TestProbes                   = 0;
+  memset (TestProbeData, 0, sizeof (TestProbeData));
   TestOpenScriptLength         = 0;
   TestOpenCalls                = 0;
   TestStallCalls               = 0;

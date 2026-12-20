@@ -6,6 +6,8 @@
   support, and keeps its NV in OP-TEE's secure NOR storage. Firmware closes
   its session after Tcg2Dxe has recorded the ExitBootServices events, so the
   OS can open the same instance and observe the PCRs firmware extended.
+  A TA that fails the start-up self-test query is never published as usable,
+  and its session is held, so the OS cannot use it either; see ProbeFtpm.
 
   The outcome is published in the volatile variable FtpmStatus under
   gCixFtpmInitProtocolGuid, readable from the OS for diagnostics. From
@@ -57,11 +59,18 @@
 //
 // "OEMx" signatures are reserved for OEM tables; Linux exposes this one at
 // /sys/firmware/acpi/tables/OEMF and never loads it as AML. Revision 2 grew
-// the text and appended the open-attempts, opens, start and warned fields.
+// the text and appended the open-attempts, opens, start and warned fields;
+// revision 3 appended the probe, probe-data and held fields.
 //
 #define FTPM_ACPI_STATUS_SIGNATURE  SIGNATURE_32 ('O', 'E', 'M', 'F')
-#define FTPM_ACPI_STATUS_REVISION   2
+#define FTPM_ACPI_STATUS_REVISION   3
 #define FTPM_ACPI_STATUS_TEXT_SIZE  512
+
+//
+// Leading outData bytes of the probe reply kept for diagnostics: in TPM
+// failure mode, the reference implementation's failing function, line and code.
+//
+#define FTPM_PROBE_DATA_MAX  12
 
 #pragma pack(1)
 typedef struct {
@@ -96,6 +105,13 @@ STATIC TEEC_Result  mOpenResults[FTPM_OPEN_ATTEMPTS_MAX];
 STATIC UINT32       mOpenOrigins[FTPM_OPEN_ATTEMPTS_MAX];
 STATIC EFI_STATUS   mPublishStatus = EFI_SUCCESS;
 STATIC BOOLEAN      mStartFailureWarned;
+STATIC BOOLEAN      mProbed;
+STATIC BOOLEAN      mProbeFailed;
+STATIC TEEC_Result  mProbeResult;
+STATIC UINT32       mProbeOrigin;
+STATIC UINT32       mProbeCode;
+STATIC UINT8        mProbeData[FTPM_PROBE_DATA_MAX];
+STATIC UINTN        mProbeDataSize;
 
 //
 // The installed OEMF copy, written in place after ReadyToBoot.
@@ -158,14 +174,17 @@ ScrubBuffer (
   }
 }
 
-/** The OP-TEE client or the TA session failed to start: nothing is measured. **/
+/**
+  The OP-TEE client or the TA session failed to start, or the session failed
+  the self-test query: nothing is measured.
+**/
 STATIC
 BOOLEAN
 StartFailed (
   VOID
   )
 {
-  return EFI_ERROR (mClientStatus) || (mOpenResult != TEEC_SUCCESS);
+  return EFI_ERROR (mClientStatus) || (mOpenResult != TEEC_SUCCESS) || mProbeFailed;
 }
 
 STATIC
@@ -174,6 +193,10 @@ StartState (
   VOID
   )
 {
+  if (mProbeFailed) {
+    return "probe-failed";
+  }
+
   if (StartFailed ()) {
     return "failed";
   }
@@ -210,22 +233,55 @@ FormatOpenHistory (
   }
 }
 
+/**
+  Render "probe=result/origin/code probe-data=hex held=0|1", with "-" for
+  a probe that did not run and for empty data. Plain memory writes only.
+**/
+STATIC
+VOID
+FormatProbe (
+  OUT CHAR8  *Buffer,
+  IN  UINTN  Size
+  )
+{
+  UINTN  Index;
+  UINTN  Length;
+
+  if (mProbed) {
+    Length = AsciiSPrint (Buffer, Size, "probe=0x%x/%u/0x%x probe-data=", mProbeResult, mProbeOrigin, mProbeCode);
+  } else {
+    Length = AsciiSPrint (Buffer, Size, "probe=- probe-data=");
+  }
+
+  if (mProbeDataSize == 0) {
+    Length += AsciiSPrint (Buffer + Length, Size - Length, "-");
+  }
+
+  for (Index = 0; Index < mProbeDataSize; Index++) {
+    Length += AsciiSPrint (Buffer + Length, Size - Length, "%02x", mProbeData[Index]);
+  }
+
+  AsciiSPrint (Buffer + Length, Size - Length, " held=%u", (UINT32)(mProbeFailed && mSessionOpen));
+}
+
 STATIC
 VOID
 PublishStatus (
   VOID
   )
 {
-  CHAR8  Text[256];
+  CHAR8  Text[320];
   CHAR8  Opens[FTPM_OPEN_ATTEMPTS_MAX * 24];
+  CHAR8  Probe[96];
   UINTN  Length;
 
   FormatOpenHistory (Opens, sizeof (Opens));
+  FormatProbe (Probe, sizeof (Probe));
   Length = AsciiSPrint (
                         Text,
                         sizeof (Text),
                         "client=%r open=0x%x/%u session=%a commands=%u failures=%u last-failure=0x%x/%u "
-                        "open-attempts=%u opens=%a start=%a warned=%u\n",
+                        "open-attempts=%u opens=%a start=%a warned=%u %a\n",
                         mClientStatus,
                         mOpenResult,
                         mOpenOrigin,
@@ -237,7 +293,8 @@ PublishStatus (
                         mOpenAttempts,
                         Opens,
                         StartState (),
-                        (UINT32)mStartFailureWarned
+                        (UINT32)mStartFailureWarned,
+                        Probe
                         );
   gRT->SetVariable (
                     FTPM_STATUS_VARIABLE,
@@ -261,10 +318,12 @@ RenderAcpiStatus (
 {
   OPTEE_CLIENT_DIAGNOSTICS  Client;
   CHAR8                     Opens[FTPM_OPEN_ATTEMPTS_MAX * 24];
+  CHAR8                     Probe[96];
   UINTN                     Length;
 
   OpteeClientGetDiagnostics (&Client);
   FormatOpenHistory (Opens, sizeof (Opens));
+  FormatProbe (Probe, sizeof (Probe));
   ZeroMem (Table->Text, sizeof (Table->Text));
   Length = AsciiSPrint (
                         Table->Text,
@@ -272,7 +331,7 @@ RenderAcpiStatus (
                         "FTPM stage=%a client=%r open=0x%x/%u commands=%u failures=%u first-failure=0x%x/%u "
                         "closes=%u close=0x%x client-broken=%u broken-call=%u broken-rpcs=%u "
                         "rejects=%u first-reject=\"%a\" value=0x%lx status=0x%lx "
-                        "open-attempts=%u opens=%a start=%a warned=%u",
+                        "open-attempts=%u opens=%a start=%a warned=%u %a",
                         mStage,
                         mClientStatus,
                         mOpenResult,
@@ -293,7 +352,8 @@ RenderAcpiStatus (
                         mOpenAttempts,
                         Opens,
                         StartState (),
-                        (UINT32)mStartFailureWarned
+                        (UINT32)mStartFailureWarned,
+                        Probe
                         );
 
   // PrintLib would expand "\n" to CR LF; end the line Unix-style. The
@@ -453,6 +513,11 @@ FtpmReportStartFailure (
   Failure->OpenResult   = mOpenResult;
   Failure->OpenOrigin   = mOpenOrigin;
   Failure->OpenAttempts = mOpenAttempts;
+  if (mProbeFailed) {
+    Failure->OpenResult = (mProbeResult != TEEC_SUCCESS) ? mProbeResult : mProbeCode;
+    Failure->OpenOrigin = mProbeOrigin;
+  }
+
   if (!mStartFailureWarned) {
     // The boot manager runs before ReadyToBoot: the variable is still safe.
     mStartFailureWarned = TRUE;
@@ -464,7 +529,98 @@ FtpmReportStartFailure (
 }
 
 /**
-  Validate the complete TA frame before publishing any response bytes.
+  Run one command in the TA and validate the complete frame before
+  publishing any response bytes.
+
+  @param[in]     InputSize   Command bytes, including the ten-byte header.
+  @param[in]     Input       TPM command in wire byte order.
+  @param[in,out] OutputSize  Capacity on entry; validated or required size on exit.
+  @param[out]    Output      Receives bytes only after a validated success.
+  @param[out]    Result      TEEC result; TEEC_ERROR_BAD_FORMAT for a reply
+                             that failed the frame checks.
+  @param[out]    Origin      TEEC origin of the call.
+
+  @retval EFI_SUCCESS            A complete, bounded TPM response was returned.
+  @retval EFI_BUFFER_TOO_SMALL   A genuine short-buffer reply supplied its size.
+  @retval EFI_DEVICE_ERROR       The TA failed or returned malformed framing.
+**/
+STATIC
+EFI_STATUS
+ExchangeCommand (
+  IN     UINT32       InputSize,
+  IN     UINT8        *Input,
+  IN OUT UINT32       *OutputSize,
+  OUT    UINT8        *Output,
+  OUT    TEEC_Result  *Result,
+  OUT    UINT32       *Origin
+  )
+{
+  TEEC_Operation  Operation;
+  UINT32          Capacity;
+  UINTN           ResponseSize;
+  UINT16          Tag;
+  EFI_STATUS      Status;
+
+  //
+  // The client copies the command into shared memory before the TA runs.
+  // The response buffer is fixed DXE storage, including during Tcg2Dxe's
+  // final EBS measurements; caller output is never written before checks.
+  //
+  Capacity    = MIN (*OutputSize, sizeof (mResponseBuffer));
+  *OutputSize = 0;
+  ZeroMem (mResponseBuffer, sizeof (mResponseBuffer));
+  ZeroMem (&Operation, sizeof (Operation));
+  Operation.paramTypes = TEEC_PARAM_TYPES (
+                                           TEEC_MEMREF_TEMP_INPUT,
+                                           TEEC_MEMREF_TEMP_INOUT,
+                                           TEEC_NONE,
+                                           TEEC_NONE
+                                           );
+  Operation.params[0].tmpref.buffer = Input;
+  Operation.params[0].tmpref.size   = InputSize;
+  Operation.params[1].tmpref.buffer = mResponseBuffer;
+  Operation.params[1].tmpref.size   = Capacity;
+
+  *Origin      = TEEC_ORIGIN_API;
+  *Result      = TEEC_InvokeCommand (&mSession, FTPM_TA_SUBMIT_COMMAND, &Operation, Origin);
+  ResponseSize = Operation.params[1].tmpref.size;
+  Status       = EFI_DEVICE_ERROR;
+  if (*Result == TEEC_ERROR_SHORT_BUFFER) {
+    if ((ResponseSize > Capacity) && (ResponseSize >= sizeof (TPM2_RESPONSE_HEADER)) &&
+        (ResponseSize <= sizeof (mResponseBuffer)))
+    {
+      *OutputSize = (UINT32)ResponseSize;
+      Status      = EFI_BUFFER_TOO_SMALL;
+    }
+  } else if (*Result == TEEC_SUCCESS) {
+    if ((ResponseSize >= sizeof (TPM2_RESPONSE_HEADER)) && (ResponseSize <= Capacity)) {
+      Tag = SwapBytes16 (ReadUnaligned16 ((CONST UINT16 *)mResponseBuffer));
+      if (((Tag == TPM_ST_NO_SESSIONS) || (Tag == TPM_ST_SESSIONS)) &&
+          (SwapBytes32 (ReadUnaligned32 ((CONST UINT32 *)(mResponseBuffer + 2))) == ResponseSize))
+      {
+        CopyMem (Output, mResponseBuffer, ResponseSize);
+        *OutputSize = (UINT32)ResponseSize;
+        Status      = EFI_SUCCESS;
+      }
+    }
+  } else if ((*Result == TEEC_ERROR_TARGET_DEAD) || (*Result == TEEC_ERROR_COMMUNICATION) ||
+             (*Result == TEEC_ERROR_BAD_STATE) || (*Result == TEEC_ERROR_SECURITY))
+  {
+    mSessionUsable = FALSE;
+  }
+
+  if ((Status == EFI_DEVICE_ERROR) &&
+      ((*Result == TEEC_SUCCESS) || (*Result == TEEC_ERROR_SHORT_BUFFER)))
+  {
+    *Result = TEEC_ERROR_BAD_FORMAT;
+  }
+
+  ScrubBuffer (mResponseBuffer, sizeof (mResponseBuffer));
+  return Status;
+}
+
+/**
+  Validate the command and submit it through ExchangeCommand.
 
   @param[in]     This        Protocol instance.
   @param[in]     InputSize   Command bytes, including the ten-byte header.
@@ -489,13 +645,9 @@ FtpmSubmitCommand (
   OUT    UINT8               *Output
   )
 {
-  TEEC_Operation  Operation;
-  TEEC_Result     Result;
-  UINT32          Origin;
-  UINT32          Capacity;
-  UINTN           ResponseSize;
-  UINT16          Tag;
-  EFI_STATUS      Status;
+  TEEC_Result  Result;
+  UINT32       Origin;
+  EFI_STATUS   Status;
 
   if ((Input == NULL) || (OutputSize == NULL) ||
       ((Output == NULL) && (*OutputSize != 0)) ||
@@ -510,73 +662,19 @@ FtpmSubmitCommand (
     return EFI_NOT_READY;
   }
 
-  //
-  // The client copies the command into shared memory before the TA runs.
-  // The response buffer is fixed DXE storage, including during Tcg2Dxe's
-  // final EBS measurements; caller output is never written before checks.
-  //
   mCommandBusy = TRUE;
-
-  Capacity    = MIN (*OutputSize, sizeof (mResponseBuffer));
-  *OutputSize = 0;
-  ZeroMem (mResponseBuffer, sizeof (mResponseBuffer));
-  ZeroMem (&Operation, sizeof (Operation));
-  Operation.paramTypes = TEEC_PARAM_TYPES (
-                                           TEEC_MEMREF_TEMP_INPUT,
-                                           TEEC_MEMREF_TEMP_INOUT,
-                                           TEEC_NONE,
-                                           TEEC_NONE
-                                           );
-  Operation.params[0].tmpref.buffer = Input;
-  Operation.params[0].tmpref.size   = InputSize;
-  Operation.params[1].tmpref.buffer = mResponseBuffer;
-  Operation.params[1].tmpref.size   = Capacity;
-
   mCommands++;
-  Origin       = TEEC_ORIGIN_API;
-  Result       = TEEC_InvokeCommand (&mSession, FTPM_TA_SUBMIT_COMMAND, &Operation, &Origin);
-  ResponseSize = Operation.params[1].tmpref.size;
-  Status       = EFI_DEVICE_ERROR;
-  if (Result == TEEC_ERROR_SHORT_BUFFER) {
-    if ((ResponseSize > Capacity) && (ResponseSize >= sizeof (TPM2_RESPONSE_HEADER)) &&
-        (ResponseSize <= sizeof (mResponseBuffer)))
-    {
-      *OutputSize = (UINT32)ResponseSize;
-      Status      = EFI_BUFFER_TOO_SMALL;
-      goto Done;
+  Status = ExchangeCommand (InputSize, Input, OutputSize, Output, &Result, &Origin);
+  if (Status == EFI_DEVICE_ERROR) {
+    // Diagnostics only: variable services may themselves use OP-TEE at EBS.
+    if (mFailures++ == 0) {
+      mLastFailure       = Result;
+      mLastFailureOrigin = Origin;
     }
-  } else if (Result == TEEC_SUCCESS) {
-    if ((ResponseSize >= sizeof (TPM2_RESPONSE_HEADER)) && (ResponseSize <= Capacity)) {
-      Tag = SwapBytes16 (ReadUnaligned16 ((CONST UINT16 *)mResponseBuffer));
-      if (((Tag == TPM_ST_NO_SESSIONS) || (Tag == TPM_ST_SESSIONS)) &&
-          (SwapBytes32 (ReadUnaligned32 ((CONST UINT32 *)(mResponseBuffer + 2))) == ResponseSize))
-      {
-        CopyMem (Output, mResponseBuffer, ResponseSize);
-        *OutputSize = (UINT32)ResponseSize;
-        Status      = EFI_SUCCESS;
-        goto Done;
-      }
-    }
-  } else if ((Result == TEEC_ERROR_TARGET_DEAD) || (Result == TEEC_ERROR_COMMUNICATION) ||
-             (Result == TEEC_ERROR_BAD_STATE) || (Result == TEEC_ERROR_SECURITY))
-  {
-    mSessionUsable = FALSE;
+
+    UpdateAcpiStatus (NULL);
   }
 
-  if ((Result == TEEC_SUCCESS) || (Result == TEEC_ERROR_SHORT_BUFFER)) {
-    Result = TEEC_ERROR_BAD_FORMAT;
-  }
-
-  // Diagnostics only: variable services may themselves use OP-TEE at EBS.
-  if (mFailures++ == 0) {
-    mLastFailure       = Result;
-    mLastFailureOrigin = Origin;
-  }
-
-  UpdateAcpiStatus (NULL);
-
-Done:
-  ScrubBuffer (mResponseBuffer, sizeof (mResponseBuffer));
   mCommandBusy = FALSE;
   return Status;
 }
@@ -622,7 +720,8 @@ OnBeforeExitBootServices (
 /**
   Runs at TPL_CALLBACK, after Tcg2Dxe's TPL_NOTIFY final measurements.
   Preserve failed-close ownership but allow OS handoff: the OS may boot
-  without a TPM if it cannot open the single-session TA. No variable calls.
+  without a TPM if it cannot open the single-session TA. A session that
+  failed the probe is held on purpose. No variable calls.
 **/
 STATIC
 VOID
@@ -637,6 +736,12 @@ OnExitBootServices (
   // Records the final measurements even if the close below never returns.
   UpdateAcpiStatus ("ebs");
   mSessionUsable = FALSE;
+  if (mProbeFailed) {
+    // The OS must not open a TPM that measured nothing; see ProbeFtpm.
+    UpdateAcpiStatus ("ebs-held");
+    return;
+  }
+
   if (mSessionOpen) {
     // The client uses static SHM and allocation records reserved at init.
     Result       = OpteeClientCloseSession (&mSession);
@@ -737,6 +842,76 @@ OpenFtpmSession (
 }
 
 /**
+  Ask the opened TA for its self-test result before anything relies on it.
+
+  Every later command takes the same path. A TA whose replies fail the frame
+  checks (upstream optee_ftpm leaves the response size at capacity), or whose
+  TPM is in failure mode, fails them all: Tcg2Dxe could then neither measure
+  nor cap PCRs, and stops the boot. Such a session is revoked instead, so the
+  TPM reads as failed and the boot manager warns and continues. It is also
+  held through ExitBootServices: the single-session TA then refuses the OS,
+  which cannot use a TPM that measured nothing.
+**/
+STATIC
+VOID
+ProbeFtpm (
+  VOID
+  )
+{
+  TPM2_COMMAND_HEADER  Command;
+  UINT8                Response[FTPM_TA_MAX_RESPONSE];
+  UINT32               Size;
+  UINT32               DataSize;
+  BOOLEAN              Healthy;
+  EFI_STATUS           Status;
+  CHAR8                Decision[96];
+
+  Command.tag         = SwapBytes16 (TPM_ST_NO_SESSIONS);
+  Command.paramSize   = SwapBytes32 (sizeof (Command));
+  Command.commandCode = SwapBytes32 (TPM_CC_GetTestResult);
+  // Full capacity: the TA must never truncate, even in failure mode.
+  Size    = sizeof (Response);
+  Status  = ExchangeCommand (sizeof (Command), (UINT8 *)&Command, &Size, Response, &mProbeResult, &mProbeOrigin);
+  mProbed = TRUE;
+  Healthy = FALSE;
+  if (Status == EFI_SUCCESS) {
+    mProbeCode = SwapBytes32 (ReadUnaligned32 ((CONST UINT32 *)(Response + OFFSET_OF (TPM2_RESPONSE_HEADER, responseCode))));
+    if (mProbeCode == TPM_RC_SUCCESS) {
+      // outData (TPM2B_MAX_BUFFER), then testResult.
+      DataSize = 0;
+      if (Size >= sizeof (TPM2_RESPONSE_HEADER) + sizeof (UINT16)) {
+        DataSize = SwapBytes16 (ReadUnaligned16 ((CONST UINT16 *)(Response + sizeof (TPM2_RESPONSE_HEADER))));
+      }
+
+      if (Size == sizeof (TPM2_RESPONSE_HEADER) + sizeof (UINT16) + DataSize + sizeof (UINT32)) {
+        mProbeDataSize = MIN (DataSize, sizeof (mProbeData));
+        CopyMem (mProbeData, Response + sizeof (TPM2_RESPONSE_HEADER) + sizeof (UINT16), mProbeDataSize);
+        mProbeCode = SwapBytes32 (ReadUnaligned32 ((CONST UINT32 *)(Response + Size - sizeof (UINT32))));
+        Healthy    = (mProbeCode == TPM_RC_SUCCESS) || (mProbeCode == TPM_RC_TESTING) ||
+                     (mProbeCode == TPM_RC_NEEDS_TEST);
+      } else {
+        mProbeResult = TEEC_ERROR_BAD_FORMAT;
+      }
+    }
+  }
+
+  if (Healthy) {
+    return;
+  }
+
+  mSessionUsable = FALSE;
+  mProbeFailed   = TRUE;
+  AsciiSPrint (
+               Decision,
+               sizeof (Decision),
+               "self-test query failed, origin %u, TPM code 0x%x, TPM skipped, session held",
+               mProbeOrigin,
+               mProbeCode
+               );
+  ReportDecision (Decision, mProbeResult, TRUE, FALSE);
+}
+
+/**
   Fails only before any callback or OP-TEE resource exists. Afterwards it
   returns success even if publication fails: DXE Core unloads a driver only
   on an entry-point error, and the EBS callbacks and session must remain.
@@ -786,6 +961,9 @@ FtpmDxeEntryPoint (
     // Cannot fail once the client is initialized.
     TEEC_InitializeContext (NULL, &mContext);
     OpenFtpmSession ();
+    if (mSessionUsable) {
+      ProbeFtpm ();
+    }
   } else {
     ReportDecision ("client unavailable, TPM skipped", mClientStatus, FALSE, FALSE);
   }

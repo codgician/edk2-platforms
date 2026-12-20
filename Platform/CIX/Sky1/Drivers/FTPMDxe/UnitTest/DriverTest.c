@@ -529,10 +529,10 @@ AcpiStatusHealthy (
                        "FTPM stage=ebs-close client=Success open=0x0/4 commands=1 failures=0 first-failure=0x0/0 "
                        "closes=1 close=0x0 client-broken=0 broken-call=0 broken-rpcs=0 "
                        "rejects=0 first-reject=\"-\" value=0x0 status=0x0 "
-                       "open-attempts=1 opens=0x0/4 start=ok warned=0\n"
+                       "open-attempts=1 opens=0x0/4 start=ok warned=0 probe=0x0/4/0x0 probe-data=- held=0\n"
                        );
   // The appended fields are announced by the table revision.
-  assert_int_equal (((CONST EFI_ACPI_DESCRIPTION_HEADER *)TestAcpiStatusText () - 1)->Revision, 2);
+  assert_int_equal (((CONST EFI_ACPI_DESCRIPTION_HEADER *)TestAcpiStatusText () - 1)->Revision, 3);
 }
 
 STATIC void
@@ -577,7 +577,7 @@ AcpiStatusFailures (
                        "FTPM stage=ebs-close client=Success open=0x0/4 commands=2 failures=2 first-failure=0xFFFF0000/4 "
                        "closes=1 close=0xFFFF000D client-broken=1 broken-call=37 broken-rpcs=1024 "
                        "rejects=1 first-reject=\"RPC loop bound\" value=0x400 status=0xFFFF000E "
-                       "open-attempts=1 opens=0x0/4 start=ok warned=0\n"
+                       "open-attempts=1 opens=0x0/4 start=ok warned=0 probe=0x0/4/0x0 probe-data=- held=0\n"
                        );
   assert_int_equal (TestVariableWrites, Writes);
   assert_int_equal (TestConsoleWrites, 0);
@@ -654,7 +654,12 @@ OpenRetrySucceeds (
   assert_int_equal (Submit (&Size), EFI_SUCCESS);
   TestReadyToBoot ();
   assert_non_null (strstr (TestAcpiStatusText (), "open=0x0/4 "));
-  assert_non_null (strstr (TestAcpiStatusText (), " open-attempts=2 opens=0xFFFF3024/3,0x0/4 start=ok warned=0\n"));
+  assert_non_null (
+                   strstr (
+                           TestAcpiStatusText (),
+                           " open-attempts=2 opens=0xFFFF3024/3,0x0/4 start=ok warned=0 probe=0x0/4/0x0 probe-data=- held=0\n"
+                           )
+                   );
   TestExitBootServices ();
   assert_int_equal (TestCheckedCloses, 1);
 }
@@ -703,7 +708,8 @@ OpenRetryExhausted (
   assert_string_equal (
                        TestStatusVariable,
                        "client=Success open=0xFFFF3024/3 session=closed commands=0 failures=0 last-failure=0x0/0 "
-                       "open-attempts=3 opens=0xFFFF3024/3,0xFFFF3024/3,0xFFFF3024/3 start=failed warned=1\r\n"
+                       "open-attempts=3 opens=0xFFFF3024/3,0xFFFF3024/3,0xFFFF3024/3 start=failed warned=1 "
+                       "probe=- probe-data=- held=0\r\n"
                        );
   Writes = TestVariableWrites;
   assert_int_equal (TestProtocol->ReportStartFailure (TestProtocol, &Failure), EFI_SUCCESS);
@@ -714,7 +720,8 @@ OpenRetryExhausted (
   assert_non_null (
                    strstr (
                            TestAcpiStatusText (),
-                           " open-attempts=3 opens=0xFFFF3024/3,0xFFFF3024/3,0xFFFF3024/3 start=failed warned=1\n"
+                           " open-attempts=3 opens=0xFFFF3024/3,0xFFFF3024/3,0xFFFF3024/3 start=failed warned=1 "
+                           "probe=- probe-data=- held=0\n"
                            )
                    );
   TestExitBootServices ();
@@ -786,7 +793,7 @@ StartStates (
   assert_int_equal (Failure.OpenAttempts, 0);
   TestReadyToBoot ();
   assert_non_null (strstr (TestAcpiStatusText (), "client=Unsupported "));
-  assert_non_null (strstr (TestAcpiStatusText (), " open-attempts=0 opens=- start=failed warned=1\n"));
+  assert_non_null (strstr (TestAcpiStatusText (), " open-attempts=0 opens=- start=failed warned=1 probe=- probe-data=- held=0\n"));
 
   // A live session whose protocol could not be published was capped, not failed.
   TestReset ();
@@ -794,8 +801,282 @@ StartStates (
   assert_int_equal (TestStart (), EFI_SUCCESS);
   assert_int_equal (TestCapExtends, 8);
   TestReadyToBoot ();
-  assert_non_null (strstr (TestAcpiStatusText (), " open-attempts=1 opens=0x0/4 start=unpublished warned=0\n"));
+  assert_non_null (
+                   strstr (
+                           TestAcpiStatusText (),
+                           " open-attempts=1 opens=0x0/4 start=unpublished warned=0 probe=0x0/4/0x0 probe-data=- held=0\n"
+                           )
+                   );
   assert_non_null (strstr (TestStatusVariable, " start=unpublished warned=0"));
+}
+
+/** A failed probe leaves a published protocol with no usable transport, and holds the session. **/
+STATIC VOID
+AssertProbeFailedAndHeld (
+  TEEC_Result  Result,
+  UINT32       Code
+  )
+{
+  FTPM_START_FAILURE  Failure;
+  TPML_PCR_SELECTION  Pcrs;
+  UINT32              Size = 32;
+
+  assert_false (TestHalted);
+  assert_int_equal (TestProbes, 1);
+  assert_non_null (TestProtocol);
+  assert_false (TestProtocol->GetFTPMStatus (TestProtocol));
+  assert_false (TestPrivateReady ());
+  assert_true (TestSessionStillOpen ());
+  TestHeader (mCommand, TPM_ST_NO_SESSIONS, 10);
+  assert_int_equal (TestProtocol->SubmitCommand (TestProtocol, 10, mCommand, &Size, mOutput + 1), EFI_NOT_READY);
+  assert_int_equal (Tpm2GetCapabilityPcrs (&Pcrs), EFI_NOT_READY);
+  assert_int_equal (TestInvocations, 0);
+
+  memset (&Failure, 0xA5, sizeof (Failure));
+  assert_int_equal (TestProtocol->ReportStartFailure (TestProtocol, &Failure), EFI_SUCCESS);
+  // The boot manager's warning names the query's TEEC error, or else its TPM code.
+  assert_int_equal (Failure.ClientStatus, EFI_SUCCESS);
+  assert_int_equal (Failure.OpenResult, (Result != TEEC_SUCCESS) ? Result : Code);
+  assert_int_equal (Failure.OpenOrigin, TEEC_ORIGIN_TRUSTED_APP);
+  assert_int_equal (Failure.OpenAttempts, 1);
+  assert_non_null (strstr (TestStatusVariable, "session=open commands=0 failures=0 "));
+  assert_non_null (strstr (TestStatusVariable, " start=probe-failed warned=1 probe="));
+  assert_non_null (strstr (TestStatusVariable, " held=1\r\n"));
+
+  // The OS must find the single-session TA busy: no close, now or on a retried EBS.
+  TestReadyToBoot ();
+  TestExitBootServices ();
+  assert_false (TestHalted);
+  assert_int_equal (TestCheckedCloses, 0);
+  assert_true (TestSessionStillOpen ());
+  assert_non_null (strstr (TestAcpiStatusText (), "FTPM stage=ebs-held "));
+  assert_non_null (strstr (TestAcpiStatusText (), " start=probe-failed warned=1 probe="));
+  assert_non_null (strstr (TestAcpiStatusText (), " held=1\n"));
+  TestExitBootServices ();
+  assert_int_equal (TestCheckedCloses, 0);
+}
+
+STATIC void
+ProbeUpstreamContract (
+  void  **State
+  )
+{
+  // optee_ftpm as built into the 2026-12-05 image: correct replies, but the
+  // response memref size is left at capacity.
+  TestReset ();
+  TestSizeAtCapacity = TRUE;
+  assert_int_equal (TestStart (), EFI_SUCCESS);
+  assert_string_equal (
+                       TestSerial,
+                       "TPM FTPMDxe: self-test query failed, origin 4, TPM code 0x0, TPM skipped, session held (0xFFFF0005)\r\n"
+                       );
+  assert_int_equal (TestConsoleWrites, 1);
+  AssertProbeFailedAndHeld (TEEC_ERROR_BAD_FORMAT, 0);
+  assert_string_equal (
+                       TestAcpiStatusText (),
+                       "FTPM stage=ebs-held client=Success open=0x0/4 commands=0 failures=0 first-failure=0x0/0 "
+                       "closes=0 close=0x0 client-broken=0 broken-call=0 broken-rpcs=0 "
+                       "rejects=0 first-reject=\"-\" value=0x0 status=0x0 "
+                       "open-attempts=1 opens=0x0/4 start=probe-failed warned=1 probe=0xFFFF0005/4/0x0 probe-data=- held=1\n"
+                       );
+
+  // Unpublished as well: a TPM that never answered is not capped, and nothing stops.
+  TestReset ();
+  TestSizeAtCapacity = TRUE;
+  TestInstallResult  = EFI_OUT_OF_RESOURCES;
+  assert_int_equal (TestStart (), EFI_SUCCESS);
+  assert_false (TestHalted);
+  assert_null (TestProtocol);
+  assert_false (TestPrivateReady ());
+  assert_int_equal (TestInvocations, 0);
+  assert_int_equal (TestCapExtends, 0);
+  TestExitBootServices ();
+  assert_int_equal (TestCheckedCloses, 0);
+  assert_true (TestSessionStillOpen ());
+}
+
+STATIC void
+UpstreamContractWithoutProbe (
+  void  **State
+  )
+{
+  // The 2026-12-05 failure: without the probe, the driver published the
+  // upstream-contract session as usable. Every reply then fails the frame
+  // check, so Tcg2Dxe's capability queries and PCR bank discovery fail and
+  // it stops the boot. Here the probe is answered vendor-style, so the
+  // session is published exactly as the pre-probe driver published it.
+  STATIC CONST UINT8  PcrResponse[] = {
+    0x80, 0x01, 0, 0, 0, 25, 0, 0, 0, 0,
+    0, 0, 0, 0, 5, 0, 0, 0, 1, 0, 0x0b, 3, 0xff, 0xff, 0xff
+  };
+  STATIC CONST UINT8  FamilyResponse[] = {
+    0x80, 0x01, 0, 0, 0, 27, 0, 0, 0, 0,
+    0, 0, 0, 0, 6, 0, 0, 0, 1, 0, 0, 1, 0, 0x32, 0x2e, 0x30, 0
+  };
+  TPML_PCR_SELECTION    Pcrs;
+  TPMS_CAPABILITY_DATA  Capability;
+  TPMI_YES_NO           More;
+  UINT32                Size;
+  UINTN                 Round;
+
+  TestReset ();
+  assert_int_equal (TestStart (), EFI_SUCCESS);
+  assert_true (TestPrivateReady ());
+  for (Round = 0; Round < 2; Round++) {
+    // Same replies; only the vendor TA's size contract differs between rounds.
+    TestSizeAtCapacity = (Round == 0);
+    memcpy (TestResponse, FamilyResponse, sizeof (FamilyResponse));
+    TestResponseBytes = sizeof (FamilyResponse);
+    TestReturnedSize  = sizeof (FamilyResponse);
+    assert_int_equal (
+                      Tpm2GetCapability (TPM_CAP_TPM_PROPERTIES, TPM_PT_FAMILY_INDICATOR, 1, &More, &Capability),
+                      (Round == 0) ? EFI_DEVICE_ERROR : EFI_SUCCESS
+                      );
+    memcpy (TestResponse, PcrResponse, sizeof (PcrResponse));
+    TestResponseBytes = sizeof (PcrResponse);
+    TestReturnedSize  = sizeof (PcrResponse);
+    assert_int_equal (Tpm2GetCapabilityPcrs (&Pcrs), (Round == 0) ? EFI_DEVICE_ERROR : EFI_SUCCESS);
+    TestHeader (TestResponse, TPM_ST_NO_SESSIONS, 10);
+    TestResponseBytes = 10;
+    TestReturnedSize  = 10;
+    Size              = 32;
+    assert_int_equal (Submit (&Size), (Round == 0) ? EFI_DEVICE_ERROR : EFI_SUCCESS);
+    if (Round == 0) {
+      // Rejected as malformed; the session itself stays up, failing forever.
+      assert_true (TestProtocol->GetFTPMStatus (TestProtocol));
+      TestReadyToBoot ();
+      assert_non_null (strstr (TestAcpiStatusText (), " commands=3 failures=3 first-failure=0xFFFF0005/4 "));
+    }
+  }
+
+  assert_int_equal (TestInvocations, 6);
+  assert_int_equal (Pcrs.count, 1);
+}
+
+STATIC void
+ProbeFailureMode (
+  void  **State
+  )
+{
+  // TPM2_GetTestResult from failure mode: failing function, line and code.
+  STATIC CONST UINT8  FailData[] = {
+    0x00, 0x00, 0x00, 0x2a, 0x00, 0x00, 0x01, 0x34, 0x00, 0x00, 0x00, 0x03, 0xde, 0xad, 0xbe, 0xef
+  };
+
+  TestReset ();
+  TestProbeTestResult = TPM_RC_FAILURE;
+  memcpy (TestProbeData, FailData, 12);
+  TestProbeDataSize = 12;
+  assert_int_equal (TestStart (), EFI_SUCCESS);
+  assert_string_equal (
+                       TestSerial,
+                       "TPM FTPMDxe: self-test query failed, origin 4, TPM code 0x101, TPM skipped, session held (0x00000000)\r\n"
+                       );
+  assert_non_null (strstr (TestStatusVariable, " start=probe-failed warned=0 probe=0x0/4/0x101 probe-data=0000002A0000013400000003 held=1\r\n"));
+  AssertProbeFailedAndHeld (TEEC_SUCCESS, TPM_RC_FAILURE);
+  assert_non_null (strstr (TestAcpiStatusText (), " probe=0x0/4/0x101 probe-data=0000002A0000013400000003 held=1\n"));
+
+  // Only the leading bytes are kept.
+  TestReset ();
+  TestProbeTestResult = TPM_RC_FAILURE;
+  memcpy (TestProbeData, FailData, sizeof (FailData));
+  TestProbeDataSize = sizeof (FailData);
+  assert_int_equal (TestStart (), EFI_SUCCESS);
+  assert_non_null (strstr (TestStatusVariable, " probe-data=0000002A0000013400000003 held=1\r\n"));
+  AssertProbeFailedAndHeld (TEEC_SUCCESS, TPM_RC_FAILURE);
+}
+
+STATIC void
+ProbeOutcomes (
+  void  **State
+  )
+{
+  STATIC CONST struct {
+    TEEC_Result    Invoke;
+    UINT32         ResponseCode;
+    UINT32         TestResult;
+    UINT16         Skew;
+    BOOLEAN        Healthy;
+    TEEC_Result    Result;
+    UINT32         Code;
+  } Cases[] = {
+    // A started TPM, self-tested or not: continue as before.
+    { TEEC_SUCCESS,           TPM_RC_SUCCESS,  TPM_RC_SUCCESS,          0, TRUE,  TEEC_SUCCESS,           TPM_RC_SUCCESS          },
+    { TEEC_SUCCESS,           TPM_RC_SUCCESS,  TPM_RC_TESTING,          0, TRUE,  TEEC_SUCCESS,           TPM_RC_TESTING          },
+    { TEEC_SUCCESS,           TPM_RC_SUCCESS,  TPM_RC_NEEDS_TEST,       0, TRUE,  TEEC_SUCCESS,           TPM_RC_NEEDS_TEST       },
+    // Failure mode after unrecoverable NV.
+    { TEEC_SUCCESS,           TPM_RC_SUCCESS,  TPM_RC_NV_UNINITIALIZED, 0, FALSE, TEEC_SUCCESS,           TPM_RC_NV_UNINITIALIZED },
+    // The command itself failed, including with a test-status warning.
+    { TEEC_SUCCESS,           TPM_RC_FAILURE,  0,                       0, FALSE, TEEC_SUCCESS,           TPM_RC_FAILURE          },
+    { TEEC_SUCCESS,           TPM_RC_TESTING,  0,                       0, FALSE, TEEC_SUCCESS,           TPM_RC_TESTING          },
+    { TEEC_SUCCESS,           TPM_RC_INITIALIZE, 0,                     0, FALSE, TEEC_SUCCESS,           TPM_RC_INITIALIZE       },
+    // A framed reply whose outData does not fit its frame.
+    { TEEC_SUCCESS,           TPM_RC_SUCCESS,  TPM_RC_SUCCESS,          1, FALSE, TEEC_ERROR_BAD_FORMAT,  0                       },
+    { TEEC_SUCCESS,           TPM_RC_SUCCESS,  TPM_RC_SUCCESS,     0xFFFF, FALSE, TEEC_ERROR_BAD_FORMAT,  0                       },
+    // The TA call failed.
+    { TEEC_ERROR_TARGET_DEAD, TPM_RC_SUCCESS,  TPM_RC_SUCCESS,          0, FALSE, TEEC_ERROR_TARGET_DEAD, 0                       },
+    { TEEC_ERROR_GENERIC,     TPM_RC_SUCCESS,  TPM_RC_SUCCESS,          0, FALSE, TEEC_ERROR_GENERIC,     0                       },
+    { TEEC_ERROR_SHORT_BUFFER, TPM_RC_SUCCESS, TPM_RC_SUCCESS,          0, FALSE, TEEC_ERROR_BAD_FORMAT,  0                       }
+  };
+  UINTN   Index;
+  UINT32  Size;
+
+  for (Index = 0; Index < ARRAY_SIZE (Cases); Index++) {
+    TestReset ();
+    TestProbeInvokeResult = Cases[Index].Invoke;
+    TestProbeResponseCode = Cases[Index].ResponseCode;
+    TestProbeTestResult   = Cases[Index].TestResult;
+    TestProbeDataSizeSkew = Cases[Index].Skew;
+    TestProbeData[0]      = 0x5a;
+    TestProbeDataSize     = 1;
+    assert_int_equal (TestStart (), EFI_SUCCESS);
+    if (!Cases[Index].Healthy) {
+      AssertProbeFailedAndHeld (Cases[Index].Result, Cases[Index].Code);
+      continue;
+    }
+
+    assert_int_equal (TestProbes, 1);
+    assert_string_equal (TestSerial, "");
+    assert_true (TestProtocol->GetFTPMStatus (TestProtocol));
+    Size = 32;
+    TestHeader (mCommand, TPM_ST_NO_SESSIONS, 10);
+    assert_int_equal (Submit (&Size), EFI_SUCCESS);
+    TestExitBootServices ();
+    assert_int_equal (TestCheckedCloses, 1);
+    assert_false (TestSessionStillOpen ());
+  }
+}
+
+STATIC void
+ProbeVendorContract (
+  void  **State
+  )
+{
+  FTPM_START_FAILURE  Failure;
+  UINT32              Size = 32;
+
+  // The vendor TA sets the response size; its TPM passed its self-tests.
+  TestReset ();
+  assert_int_equal (TestStart (), EFI_SUCCESS);
+  assert_int_equal (TestProbes, 1);
+  assert_int_equal (TestInvocations, 0);
+  assert_string_equal (TestSerial, "");
+  assert_true (TestProtocol->GetFTPMStatus (TestProtocol));
+  assert_int_equal (TestProtocol->ReportStartFailure (TestProtocol, &Failure), EFI_NOT_FOUND);
+  assert_string_equal (
+                       TestStatusVariable,
+                       "client=Success open=0x0/4 session=open commands=0 failures=0 last-failure=0x0/0 "
+                       "open-attempts=1 opens=0x0/4 start=ok warned=0 probe=0x0/4/0x0 probe-data=- held=0\r\n"
+                       );
+  TestHeader (mCommand, TPM_ST_NO_SESSIONS, 10);
+  assert_int_equal (Submit (&Size), EFI_SUCCESS);
+  assert_int_equal (TestInvocations, 1);
+  TestReadyToBoot ();
+  TestExitBootServices ();
+  assert_int_equal (TestCheckedCloses, 1);
+  assert_false (TestSessionStillOpen ());
+  assert_non_null (strstr (TestAcpiStatusText (), "FTPM stage=ebs-close client=Success open=0x0/4 commands=1 failures=0 "));
+  assert_int_equal (TestProbes, 1);
 }
 
 int
@@ -835,7 +1116,12 @@ main (
     cmocka_unit_test (OpenRetrySucceeds),
     cmocka_unit_test (OpenRetryExhausted),
     cmocka_unit_test (OpenOtherErrorsNotRetried),
-    cmocka_unit_test (StartStates)
+    cmocka_unit_test (StartStates),
+    cmocka_unit_test (ProbeUpstreamContract),
+    cmocka_unit_test (UpstreamContractWithoutProbe),
+    cmocka_unit_test (ProbeFailureMode),
+    cmocka_unit_test (ProbeOutcomes),
+    cmocka_unit_test (ProbeVendorContract)
   };
   return cmocka_run_group_tests (Tests, NULL, NULL);
 }

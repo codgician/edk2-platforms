@@ -68,7 +68,9 @@ EFI_STATUS
 /** Why the firmware TPM did not start; see FTPM_REPORT_START_FAILURE. **/
 typedef struct {
   EFI_STATUS    ClientStatus;   ///< OP-TEE client initialization.
-  UINT32        OpenResult;     ///< TEEC result of the last OpenSession attempt.
+  UINT32        OpenResult;     ///< TEEC result of the last OpenSession attempt, or, if
+                                ///< the session opened but failed FTPMDxe's self-test
+                                ///< query, the query's TEEC result or else its TPM code.
   UINT32        OpenOrigin;     ///< TEEC origin of OpenResult.
   UINT32        OpenAttempts;   ///< OpenSession calls; 0 if the client failed.
 } FTPM_START_FAILURE;
