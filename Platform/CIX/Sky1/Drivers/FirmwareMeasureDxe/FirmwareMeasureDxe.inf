@@ -20,6 +20,7 @@
   SecurityPkg/SecurityPkg.dec
 
 [LibraryClasses]
+  BaseLib
   HobLib
   PrintLib
   SerialPortLib
@@ -27,6 +28,10 @@
   UefiBootServicesTableLib
   UefiDriverEntryPoint
   UefiLib
+
+[Protocols]
+  gEfiTcg2ProtocolGuid                  ## CONSUMES
+  gEdkiiTpm2RevokeProtocolGuid          ## SOMETIMES_CONSUMES
 
 [Depex]
   gEfiTcg2ProtocolGuid

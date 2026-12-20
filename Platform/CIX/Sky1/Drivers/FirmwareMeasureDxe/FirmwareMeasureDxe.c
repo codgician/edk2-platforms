@@ -12,15 +12,22 @@
   itself is not measured: PrePi executes in place from it and keeps writable
   globals there.
 
+  A volume that cannot be measured leaves PCR0 unproven, so the TPM is revoked
+  for this boot (EDKII_TPM2_REVOKE_PROTOCOL); without that protocol the boot
+  stops.
+
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
 #include <PiDxe.h>
+#include <Library/BaseLib.h>
 #include <Library/HobLib.h>
 #include <Library/PrintLib.h>
 #include <Library/SerialPortLib.h>
 #include <Library/TcgEventLogRecordLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiLib.h>
+#include <Protocol/Tcg2Protocol.h>
+#include <Protocol/Tpm2Revoke.h>
 
 /** Emit a measurement decision independently of DEBUG output. **/
 STATIC
@@ -41,16 +48,60 @@ FirmwareMeasureStatus (
 }
 
 /**
+  Revoke the TPM for this boot because PCR0 lacks the firmware measurement.
+  A measurement failure inside Tcg2Dxe has already revoked it; Tcg2 then
+  reports the TPM absent. Stop if the platform cannot revoke it.
+
+  @param[in]  Reason  Why PCR0 is unproven.
+  @param[in]  Status  The failure that left it unproven.
+**/
+STATIC
+VOID
+FirmwareMeasureRevoke (
+  IN CONST CHAR8  *Reason,
+  IN EFI_STATUS   Status
+  )
+{
+  EFI_STATUS                        RevokeStatus;
+  EFI_TCG2_PROTOCOL                 *Tcg2;
+  EFI_TCG2_BOOT_SERVICE_CAPABILITY  Capability;
+  EDKII_TPM2_REVOKE_PROTOCOL        *Revoke;
+
+  FirmwareMeasureStatus (Reason, Status);
+  RevokeStatus = gBS->LocateProtocol (&gEfiTcg2ProtocolGuid, NULL, (VOID **)&Tcg2);
+  if (!EFI_ERROR (RevokeStatus)) {
+    Capability.Size = (UINT8)sizeof (Capability);
+    RevokeStatus    = Tcg2->GetCapability (Tcg2, &Capability);
+  }
+
+  if (EFI_ERROR (RevokeStatus) || Capability.TPMPresentFlag) {
+    RevokeStatus = gBS->LocateProtocol (&gEdkiiTpm2RevokeProtocolGuid, NULL, (VOID **)&Revoke);
+    if (!EFI_ERROR (RevokeStatus)) {
+      RevokeStatus = Revoke->RevokeForBoot (Reason, Status);
+    }
+
+    if (EFI_ERROR (RevokeStatus)) {
+      FirmwareMeasureStatus ("TPM revocation unavailable, stopping", RevokeStatus);
+      for (;;) {
+        CpuDeadLoop ();
+      }
+    }
+  }
+
+  FirmwareMeasureStatus ("TPM revoked for this boot, continuing", Status);
+}
+
+/**
   Extend PCR0 with every extracted firmware volume before BDS signals the
-  PCR0 separator at ReadyToBoot.
+  PCR0 separator at ReadyToBoot. On failure the TPM is revoked for this boot.
 
   @param[in]  ImageHandle  Image handle of this driver.
   @param[in]  SystemTable  UEFI system table.
 
   @retval EFI_SUCCESS    Every extracted volume was measured.
-  @retval EFI_NOT_FOUND  PrePi published no extracted volume.
-  @return                The TCG2 measurement error. Tcg2Dxe has then already
-                         revoked the TPM and reported its decision.
+  @retval EFI_NOT_FOUND  PrePi published no extracted volume; the TPM is
+                         revoked.
+  @return                The TCG2 measurement error; the TPM is revoked.
 **/
 EFI_STATUS
 EFIAPI
@@ -75,7 +126,7 @@ FirmwareMeasureDxeEntryPoint (
                Hob.FirmwareVolume2->Length
                );
     if (EFI_ERROR (Status)) {
-      FirmwareMeasureStatus ("firmware volume measurement failed", Status);
+      FirmwareMeasureRevoke ("firmware volume measurement failed", Status);
       return Status;
     }
 
@@ -83,7 +134,7 @@ FirmwareMeasureDxeEntryPoint (
   }
 
   if (Measured == 0) {
-    FirmwareMeasureStatus ("no extracted firmware volume, PCR0 not extended", EFI_NOT_FOUND);
+    FirmwareMeasureRevoke ("no extracted firmware volume, PCR0 not extended", EFI_NOT_FOUND);
     return EFI_NOT_FOUND;
   }
 

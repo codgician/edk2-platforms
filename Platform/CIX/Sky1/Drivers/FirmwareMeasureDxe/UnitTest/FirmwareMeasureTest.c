@@ -1,6 +1,7 @@
 /** @file
   PCR0 firmware-volume measurement: production driver, real HOB walk and real
-  event-record library; only the TCG2 transport and console are mocked.
+  event-record library; only the TCG2 transport, the revoke protocol and the
+  console are mocked.
 
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
@@ -15,11 +16,15 @@
 #include "../FirmwareMeasureDxe.c"
 
 #include <Library/TpmMeasurementLib.h>
+#include <Protocol/Tcg2Protocol.h>
+#include <Protocol/Tpm2Revoke.h>
 #include <IndustryStandard/UefiTcgPlatform.h>
 
 EFI_SYSTEM_TABLE   *gST;
 EFI_BOOT_SERVICES  *gBS;
 EFI_GUID           gEfiHobListGuid;
+EFI_GUID           gEfiTcg2ProtocolGuid         = EFI_TCG2_PROTOCOL_GUID;
+EFI_GUID           gEdkiiTpm2RevokeProtocolGuid = EDKII_TPM2_REVOKE_PROTOCOL_GUID;
 extern VOID        *mHobList;
 
 #define FV_SIZE  4096
@@ -50,6 +55,88 @@ STATIC UINTN        mMeasurements;
 STATIC EFI_STATUS   mMeasureStatus;
 STATIC CHAR8        mSerial[512];
 
+// Tcg2 as Tcg2Dxe reports it, and the platform's revoke protocol.
+STATIC BOOLEAN      mTpmPresent;
+STATIC BOOLEAN      mFailureRevokesInTcg2;
+STATIC EFI_STATUS   mCapabilityStatus;
+STATIC BOOLEAN      mRevokeInstalled;
+STATIC EFI_STATUS   mRevokeStatus;
+STATIC UINTN        mRevokes;
+STATIC CONST CHAR8  *mRevokeReason;
+STATIC EFI_STATUS   mRevokeFailure;
+STATIC jmp_buf      mStop;
+STATIC BOOLEAN      mStopped;
+
+STATIC
+EFI_STATUS
+EFIAPI
+Tcg2GetCapability (
+  IN     EFI_TCG2_PROTOCOL                 *This,
+  IN OUT EFI_TCG2_BOOT_SERVICE_CAPABILITY  *Capability
+  )
+{
+  assert_int_equal (Capability->Size, sizeof (*Capability));
+  memset ((UINT8 *)Capability + 1, 0, sizeof (*Capability) - 1);
+  Capability->TPMPresentFlag = mTpmPresent;
+  return mCapabilityStatus;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+RevokeForBoot (
+  IN CONST CHAR8  *Reason,
+  IN EFI_STATUS   Status
+  )
+{
+  mRevokes++;
+  mRevokeReason  = Reason;
+  mRevokeFailure = Status;
+  if (!EFI_ERROR (mRevokeStatus)) {
+    mTpmPresent = FALSE;
+  }
+
+  return mRevokeStatus;
+}
+
+STATIC EFI_TCG2_PROTOCOL           mTcg2   = { Tcg2GetCapability };
+STATIC EDKII_TPM2_REVOKE_PROTOCOL  mRevoke = { RevokeForBoot };
+
+STATIC
+EFI_STATUS
+EFIAPI
+LocateProtocol (
+  IN  EFI_GUID  *Protocol,
+  IN  VOID      *Registration,
+  OUT VOID      **Interface
+  )
+{
+  if (Protocol == &gEfiTcg2ProtocolGuid) {
+    *Interface = &mTcg2;
+    return EFI_SUCCESS;
+  }
+
+  assert_ptr_equal (Protocol, &gEdkiiTpm2RevokeProtocolGuid);
+  if (!mRevokeInstalled) {
+    return EFI_NOT_FOUND;
+  }
+
+  *Interface = &mRevoke;
+  return EFI_SUCCESS;
+}
+
+STATIC EFI_BOOT_SERVICES  mBootServices = { .LocateProtocol = LocateProtocol };
+
+VOID
+EFIAPI
+CpuDeadLoop (
+  VOID
+  )
+{
+  mStopped = TRUE;
+  longjmp (mStop, 1);
+}
+
 EFI_STATUS
 EFIAPI
 TpmMeasureAndLogData (
@@ -72,6 +159,10 @@ TpmMeasureAndLogData (
   Entry->Data      = HashData;
   Entry->DataSize  = HashDataLen;
   memcpy (Entry->Event, EventLog, LogLen);
+  if (EFI_ERROR (mMeasureStatus) && mFailureRevokesInTcg2) {
+    mTpmPresent = FALSE;
+  }
+
   return mMeasureStatus;
 }
 
@@ -189,11 +280,37 @@ Reset (
   )
 {
   memset (mLog, 0, sizeof (mLog));
-  mMeasurements  = 0;
-  mMeasureStatus = EFI_SUCCESS;
-  mSerial[0]     = 0;
-  gST            = NULL;
+  mMeasurements         = 0;
+  mMeasureStatus        = EFI_SUCCESS;
+  mSerial[0]            = 0;
+  gST                   = NULL;
+  gBS                   = &mBootServices;
+  mTpmPresent           = TRUE;
+  mFailureRevokesInTcg2 = FALSE;
+  mCapabilityStatus     = EFI_SUCCESS;
+  mRevokeInstalled      = TRUE;
+  mRevokeStatus         = EFI_SUCCESS;
+  mRevokes              = 0;
+  mRevokeReason         = NULL;
+  mRevokeFailure        = EFI_SUCCESS;
+  mStopped              = FALSE;
   return 0;
+}
+
+/** One revoke for Failure, its reason on the console, and boot continues. **/
+STATIC
+VOID
+AssertRevokedOnce (
+  IN EFI_STATUS  Failure
+  )
+{
+  assert_false (mStopped);
+  assert_int_equal (mRevokes, 1);
+  assert_int_equal (mRevokeFailure, Failure);
+  assert_non_null (mRevokeReason);
+  assert_non_null (strstr (mSerial, mRevokeReason));
+  assert_non_null (strstr (mSerial, "TPM revoked for this boot, continuing"));
+  assert_false (mTpmPresent);
 }
 
 STATIC
@@ -230,33 +347,98 @@ ExtractedVolumesOnly (
   AssertBlob2 (&mLog[0], mFvMain, "Fv(9a15aa37-d555-4a4e-b541-86391ff68164)");
   AssertBlob2 (&mLog[1], mOther, "Fv(1b6c3e0d-52a4-4d8b-9f10-2e77410c5a3d)");
   assert_string_equal (mSerial, "");
+  assert_int_equal (mRevokes, 0);
+  assert_true (mTpmPresent);
 }
 
 STATIC
 void
-NoExtractedVolume (
+NoExtractedVolumeRevokes (
   void  **State
   )
 {
   InstallHobs (0);
   assert_int_equal (FirmwareMeasureDxeEntryPoint (NULL, NULL), EFI_NOT_FOUND);
   assert_int_equal (mMeasurements, 0);
-  // One status line, ending at the first line break.
-  assert_int_equal (strcspn (mSerial, "\n") + 1, strlen (mSerial));
+  AssertRevokedOnce (EFI_NOT_FOUND);
+  assert_non_null (strstr (mRevokeReason, "no extracted firmware volume"));
 }
 
 STATIC
 void
-MeasurementFailureStops (
+MeasurementFailureRevokes (
   void  **State
   )
 {
-  // Tcg2Dxe revokes the TPM on this failure; later extends would be refused.
+  // Tcg2 still reports the TPM, or cannot say: PCR0 is unproven either way.
+  CONST EFI_STATUS  CapabilityStatus[] = { EFI_SUCCESS, EFI_DEVICE_ERROR };
+  UINTN             Row;
+
+  for (Row = 0; Row < ARRAY_SIZE (CapabilityStatus); Row++) {
+    Reset (State);
+    InstallHobs (2);
+    mMeasureStatus    = EFI_DEVICE_ERROR;
+    mCapabilityStatus = CapabilityStatus[Row];
+    assert_int_equal (FirmwareMeasureDxeEntryPoint (NULL, NULL), EFI_DEVICE_ERROR);
+    // The first failure ends the walk: later extends would be refused.
+    assert_int_equal (mMeasurements, 1);
+    AssertRevokedOnce (EFI_DEVICE_ERROR);
+    assert_non_null (strstr (mRevokeReason, "measurement failed"));
+  }
+}
+
+STATIC
+void
+MeasurementFailureAlreadyRevoked (
+  void  **State
+  )
+{
+  // Tcg2Dxe revoked the TPM inside the failed extend and reports it absent.
   InstallHobs (2);
-  mMeasureStatus = EFI_DEVICE_ERROR;
+  mMeasureStatus        = EFI_DEVICE_ERROR;
+  mFailureRevokesInTcg2 = TRUE;
   assert_int_equal (FirmwareMeasureDxeEntryPoint (NULL, NULL), EFI_DEVICE_ERROR);
   assert_int_equal (mMeasurements, 1);
-  assert_int_equal (strcspn (mSerial, "\n") + 1, strlen (mSerial));
+  assert_false (mStopped);
+  assert_int_equal (mRevokes, 0);
+  assert_non_null (strstr (mSerial, "TPM revoked for this boot, continuing"));
+}
+
+STATIC
+void
+UnrevokableTpmStops (
+  void  **State
+  )
+{
+  // Rows: no FV with the protocol missing or refusing, then the same for a
+  // failed extend.
+  CONST struct {
+    UINTN         Volumes;
+    BOOLEAN       Installed;
+    EFI_STATUS    RevokeStatus;
+  }      Rows[] = {
+    { 0, FALSE, EFI_SUCCESS       },
+    { 0, TRUE,  EFI_ACCESS_DENIED },
+    { 2, FALSE, EFI_SUCCESS       },
+    { 2, TRUE,  EFI_ACCESS_DENIED },
+  };
+  UINTN  Row;
+
+  for (Row = 0; Row < ARRAY_SIZE (Rows); Row++) {
+    Reset (State);
+    InstallHobs (Rows[Row].Volumes);
+    mMeasureStatus   = EFI_DEVICE_ERROR;
+    mRevokeInstalled = Rows[Row].Installed;
+    mRevokeStatus    = Rows[Row].RevokeStatus;
+    if (setjmp (mStop) == 0) {
+      FirmwareMeasureDxeEntryPoint (NULL, NULL);
+    }
+
+    assert_true (mStopped);
+    assert_int_equal (mRevokes, Rows[Row].Installed ? 1 : 0);
+    assert_non_null (strstr (mSerial, "stopping"));
+    assert_null (strstr (mSerial, "continuing"));
+  }
 }
 
 int
@@ -265,9 +447,11 @@ main (
   )
 {
   const struct CMUnitTest  Tests[] = {
-    cmocka_unit_test_setup (ExtractedVolumesOnly,    Reset),
-    cmocka_unit_test_setup (NoExtractedVolume,       Reset),
-    cmocka_unit_test_setup (MeasurementFailureStops, Reset),
+    cmocka_unit_test_setup (ExtractedVolumesOnly,             Reset),
+    cmocka_unit_test_setup (NoExtractedVolumeRevokes,         Reset),
+    cmocka_unit_test_setup (MeasurementFailureRevokes,        Reset),
+    cmocka_unit_test_setup (MeasurementFailureAlreadyRevoked, Reset),
+    cmocka_unit_test_setup (UnrevokableTpmStops,              Reset),
   };
 
   return cmocka_run_group_tests (Tests, NULL, NULL);
