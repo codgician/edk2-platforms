@@ -468,12 +468,48 @@ OpteeClientApiInitialize (
   return Status;
 }
 
+//
+// FTPMDxe sends only these shapes: no parameters (open and revoke), and the
+// TPM command plus its in-place response buffer (submit).
+//
+#define NO_PARAM_TYPES      TEEC_PARAM_TYPES (TEEC_NONE, TEEC_NONE, TEEC_NONE, TEEC_NONE)
+#define SUBMIT_PARAM_TYPES  TEEC_PARAM_TYPES (TEEC_MEMREF_TEMP_INPUT, TEEC_MEMREF_TEMP_INOUT, TEEC_NONE, TEEC_NONE)
+#define SUBMIT_REFS         2
+
+/** Shared-memory copies of the submit buffers and the attributes sent. */
 typedef struct {
-  VOID               *Buffer[TEEC_CONFIG_PAYLOAD_REF_COUNT];
-  UINTN              Capacity[TEEC_CONFIG_PAYLOAD_REF_COUNT];
-  OPTEE_MSG_PARAM    Sent[TEEC_CONFIG_PAYLOAD_REF_COUNT];
+  VOID      *Buffer[SUBMIT_REFS];
+  UINTN     Capacity[SUBMIT_REFS];
+  UINT64    Attr[TEEC_CONFIG_PAYLOAD_REF_COUNT];
 } PARAM_BOUNCE;
 
+/** Refuse every other shape before any shared memory is allocated. */
+STATIC
+TEEC_Result
+CheckShape (
+  IN CONST TEEC_Operation  *Operation,
+  IN BOOLEAN               AllowSubmit
+  )
+{
+  UINT32  Types;
+
+  Types = (Operation == NULL) ? NO_PARAM_TYPES : Operation->paramTypes;
+  if ((Types != NO_PARAM_TYPES) && (!AllowSubmit || (Types != SUBMIT_PARAM_TYPES))) {
+    OpteeReject ("unsupported operation shape", Types, TEEC_ERROR_NOT_SUPPORTED);
+    return TEEC_ERROR_NOT_SUPPORTED;
+  }
+
+  if ((Types == SUBMIT_PARAM_TYPES) &&
+      (((Operation->params[0].tmpref.buffer == NULL) && (Operation->params[0].tmpref.size != 0)) ||
+       ((Operation->params[1].tmpref.buffer == NULL) && (Operation->params[1].tmpref.size != 0))))
+  {
+    return TEEC_ERROR_BAD_PARAMETERS;
+  }
+
+  return TEEC_SUCCESS;
+}
+
+/** Marshal an accepted shape into zeroed shared memory; NONE slots stay zero. */
 STATIC
 TEEC_Result
 SetMsgParams (
@@ -482,63 +518,32 @@ SetMsgParams (
   OUT PARAM_BOUNCE     *Bounce
   )
 {
-  UINTN   Index;
-  UINT32  Type;
-  UINTN   Size;
-  VOID    *Buffer;
+  UINTN  Index;
+  UINTN  Size;
 
   ZeroMem (Bounce, sizeof (*Bounce));
-  if ((Operation != NULL) && ((Operation->paramTypes & 0xFFFF0000U) != 0)) {
-    return TEEC_ERROR_BAD_PARAMETERS;
+  if ((Operation == NULL) || (Operation->paramTypes != SUBMIT_PARAM_TYPES)) {
+    return TEEC_SUCCESS;
   }
 
-  for (Index = 0; Index < TEEC_CONFIG_PAYLOAD_REF_COUNT; Index++) {
-    Type = (Operation == NULL) ? TEEC_NONE : TEEC_PARAM_TYPE_GET (Operation->paramTypes, Index);
-    switch (Type) {
-      case TEEC_NONE:
-        Params[Index].Attr = OPTEE_MSG_ATTR_TYPE_NONE;
-        break;
-      case TEEC_VALUE_INPUT:
-      case TEEC_VALUE_OUTPUT:
-      case TEEC_VALUE_INOUT:
-        Params[Index].Attr = OPTEE_MSG_ATTR_TYPE_VALUE_INPUT + Type - TEEC_VALUE_INPUT;
-        if (Type != TEEC_VALUE_OUTPUT) {
-          Params[Index].U.Value.A = Operation->params[Index].value.a;
-          Params[Index].U.Value.B = Operation->params[Index].value.b;
-        }
+  for (Index = 0; Index < SUBMIT_REFS; Index++) {
+    Size                    = Operation->params[Index].tmpref.size;
+    Bounce->Attr[Index]     = (Index == 0) ? OPTEE_MSG_ATTR_TYPE_TMEM_INPUT : OPTEE_MSG_ATTR_TYPE_TMEM_INOUT;
+    Bounce->Capacity[Index] = Size;
+    if (Size != 0) {
+      Bounce->Buffer[Index] = OpteeShmAllocOwned (Size, SHM_PAGE_SIZE, OPTEE_SHM_CLIENT);
+      if (Bounce->Buffer[Index] == NULL) {
+        return TEEC_ERROR_OUT_OF_MEMORY;
+      }
 
-        break;
-      case TEEC_MEMREF_TEMP_INPUT:
-      case TEEC_MEMREF_TEMP_OUTPUT:
-      case TEEC_MEMREF_TEMP_INOUT:
-        Size   = Operation->params[Index].tmpref.size;
-        Buffer = Operation->params[Index].tmpref.buffer;
-        if ((Buffer == NULL) && (Size != 0)) {
-          return TEEC_ERROR_BAD_PARAMETERS;
-        }
-
-        Params[Index].Attr     = OPTEE_MSG_ATTR_TYPE_TMEM_INPUT + Type - TEEC_MEMREF_TEMP_INPUT;
-        Bounce->Capacity[Index] = Size;
-        if (Size != 0) {
-          Bounce->Buffer[Index] = OpteeShmAllocOwned (Size, SHM_PAGE_SIZE, OPTEE_SHM_CLIENT);
-          if (Bounce->Buffer[Index] == NULL) {
-            return TEEC_ERROR_OUT_OF_MEMORY;
-          }
-
-          if (Type != TEEC_MEMREF_TEMP_OUTPUT) {
-            CopyMem (Bounce->Buffer[Index], Buffer, Size);
-          }
-        }
-
-        Params[Index].U.Tmem.BufPtr = (UINTN)Bounce->Buffer[Index];
-        Params[Index].U.Tmem.Size   = Size;
-        Params[Index].U.Tmem.ShmRef = (UINTN)Bounce->Buffer[Index];
-        break;
-      default:
-        return TEEC_ERROR_NOT_SUPPORTED;
+      // The command and the response buffer's initial bytes both go in.
+      CopyMem (Bounce->Buffer[Index], Operation->params[Index].tmpref.buffer, Size);
     }
 
-    Bounce->Sent[Index] = Params[Index];
+    Params[Index].Attr          = Bounce->Attr[Index];
+    Params[Index].U.Tmem.BufPtr = (UINTN)Bounce->Buffer[Index];
+    Params[Index].U.Tmem.Size   = Size;
+    Params[Index].U.Tmem.ShmRef = (UINTN)Bounce->Buffer[Index];
   }
 
   return TEEC_SUCCESS;
@@ -555,70 +560,54 @@ GetMsgParams (
   )
 {
   UINTN            Index;
-  UINT64           Type;
   OPTEE_MSG_PARAM  Params[TEEC_CONFIG_PAYLOAD_REF_COUNT];
   TEEC_Result      SecureResult;
-  UINT64           RequiredSize;
 
   SecureResult = Result;
-  RequiredSize = 0;
   if ((Result != TEEC_SUCCESS) && (Result != TEEC_ERROR_SHORT_BUFFER)) {
     OpteeReject ("secure result", Result, Result);
     return Result;
   }
+
   CopyMem (Params, SharedParams, sizeof (Params));
 
   for (Index = 0; Index < TEEC_CONFIG_PAYLOAD_REF_COUNT; Index++) {
-    Type = Bounce->Sent[Index].Attr;
-    if (Params[Index].Attr != Type) {
+    if (Params[Index].Attr != Bounce->Attr[Index]) {
       OpteeReject ("response attribute", Params[Index].Attr, TEEC_ERROR_COMMUNICATION);
       return TEEC_ERROR_COMMUNICATION;
     }
 
-    if ((Type >= OPTEE_MSG_ATTR_TYPE_TMEM_INPUT) && (Type <= OPTEE_MSG_ATTR_TYPE_TMEM_INOUT)) {
-      if ((Params[Index].U.Tmem.BufPtr != Bounce->Sent[Index].U.Tmem.BufPtr) ||
-          (Params[Index].U.Tmem.ShmRef != Bounce->Sent[Index].U.Tmem.ShmRef))
-      {
-        OpteeReject ("response memref", Index, TEEC_ERROR_COMMUNICATION);
-        return TEEC_ERROR_COMMUNICATION;
-      }
-
-      if ((Type != OPTEE_MSG_ATTR_TYPE_TMEM_INPUT) &&
-          (Params[Index].U.Tmem.Size > Bounce->Capacity[Index]))
-      {
-        if (Result != TEEC_ERROR_SHORT_BUFFER) {
-          RequiredSize = Params[Index].U.Tmem.Size;
-        }
-        Result = TEEC_ERROR_SHORT_BUFFER;
-      }
+    if ((Index < SUBMIT_REFS) && (Bounce->Attr[Index] != OPTEE_MSG_ATTR_TYPE_NONE) &&
+        ((Params[Index].U.Tmem.BufPtr != (UINTN)Bounce->Buffer[Index]) ||
+         (Params[Index].U.Tmem.ShmRef != (UINTN)Bounce->Buffer[Index])))
+    {
+      OpteeReject ("response memref", Index, TEEC_ERROR_COMMUNICATION);
+      return TEEC_ERROR_COMMUNICATION;
     }
   }
+
   if (SecureResult == TEEC_ERROR_SHORT_BUFFER) {
     OpteeReject ("secure result", SecureResult, SecureResult);
-  } else if (RequiredSize != 0) {
-    OpteeReject ("response capacity", RequiredSize, TEEC_ERROR_SHORT_BUFFER);
   }
 
-  if (Operation == NULL) {
+  if (Bounce->Attr[1] != OPTEE_MSG_ATTR_TYPE_TMEM_INOUT) {
     return Result;
   }
 
-  for (Index = 0; Index < TEEC_CONFIG_PAYLOAD_REF_COUNT; Index++) {
-    Type = Bounce->Sent[Index].Attr;
-    if ((Type == OPTEE_MSG_ATTR_TYPE_TMEM_OUTPUT) || (Type == OPTEE_MSG_ATTR_TYPE_TMEM_INOUT)) {
-      if ((Result == TEEC_SUCCESS) && (Params[Index].U.Tmem.Size != 0)) {
-        CopyMem (Operation->params[Index].tmpref.buffer, Bounce->Buffer[Index], (UINTN)Params[Index].U.Tmem.Size);
-      }
-
-      Operation->params[Index].tmpref.size = (UINTN)Params[Index].U.Tmem.Size;
-    } else if ((Result == TEEC_SUCCESS) &&
-               ((Type == OPTEE_MSG_ATTR_TYPE_VALUE_OUTPUT) || (Type == OPTEE_MSG_ATTR_TYPE_VALUE_INOUT)))
-    {
-      Operation->params[Index].value.a = (UINT32)Params[Index].U.Value.A;
-      Operation->params[Index].value.b = (UINT32)Params[Index].U.Value.B;
+  // The response buffer gets its returned size; its bytes only on success.
+  if (Params[1].U.Tmem.Size > Bounce->Capacity[1]) {
+    if (SecureResult != TEEC_ERROR_SHORT_BUFFER) {
+      OpteeReject ("response capacity", Params[1].U.Tmem.Size, TEEC_ERROR_SHORT_BUFFER);
     }
+
+    Result = TEEC_ERROR_SHORT_BUFFER;
   }
 
+  if ((Result == TEEC_SUCCESS) && (Params[1].U.Tmem.Size != 0)) {
+    CopyMem (Operation->params[1].tmpref.buffer, Bounce->Buffer[1], (UINTN)Params[1].U.Tmem.Size);
+  }
+
+  Operation->params[1].tmpref.size = (UINTN)Params[1].U.Tmem.Size;
   return Result;
 }
 
@@ -630,9 +619,41 @@ FreeBounce (
 {
   UINTN  Index;
 
-  for (Index = 0; Index < TEEC_CONFIG_PAYLOAD_REF_COUNT; Index++) {
+  for (Index = 0; Index < SUBMIT_REFS; Index++) {
     OpteeShmFreeOwned (Bounce->Buffer[Index], OPTEE_SHM_CLIENT);
   }
+}
+
+/**
+  Close Session through an argument the caller already owns, so the close
+  cannot fail for lack of shared memory. Arg must be zeroed past its header.
+**/
+STATIC
+TEEC_Result
+CloseWithArg (
+  IN OPTEE_MSG_ARG  *Arg,
+  IN UINT32         Session
+  )
+{
+  TEEC_Result  Result;
+
+  Arg->Cmd     = OPTEE_MSG_CMD_CLOSE_SESSION;
+  Arg->Session = Session;
+  Result       = OpteeCallWithArg (Arg);
+  if (Result != TEEC_SUCCESS) {
+    return Result;
+  }
+
+  if ((Arg->Cmd != OPTEE_MSG_CMD_CLOSE_SESSION) || (Arg->Session != Session) || (Arg->NumParams != 0)) {
+    OpteeReject ("close response framing", Arg->NumParams, TEEC_ERROR_COMMUNICATION);
+    return TEEC_ERROR_COMMUNICATION;
+  }
+
+  if (Arg->Ret != TEEC_SUCCESS) {
+    OpteeReject ("close secure result", Arg->Ret, Arg->Ret);
+  }
+
+  return Arg->Ret;
 }
 
 TEEC_Result
@@ -680,63 +701,56 @@ TEEC_OpenSession (
     goto Done;
   }
 
+  Result = CheckShape (operation, FALSE);
+  if (Result != TEEC_SUCCESS) {
+    goto Done;
+  }
+
   Arg = OpteeShmAllocOwned (OPTEE_MSG_ARG_SIZE (TEEC_CONFIG_PAYLOAD_REF_COUNT + 2), SHM_PAGE_SIZE, OPTEE_SHM_CLIENT);
   if (Arg == NULL) {
     Result = TEEC_ERROR_OUT_OF_MEMORY;
     goto Done;
   }
 
-  Arg->Cmd           = OPTEE_MSG_CMD_OPEN_SESSION;
-  Arg->NumParams     = TEEC_CONFIG_PAYLOAD_REF_COUNT + 2;
+  Arg->Cmd            = OPTEE_MSG_CMD_OPEN_SESSION;
+  Arg->NumParams      = TEEC_CONFIG_PAYLOAD_REF_COUNT + 2;
   Arg->Params[0].Attr = OPTEE_MSG_ATTR_TYPE_VALUE_INPUT | OPTEE_MSG_ATTR_META;
   UuidToOctets (destination, (UINT8 *)&Arg->Params[0].U.Value);
   Arg->Params[1].Attr      = OPTEE_MSG_ATTR_TYPE_VALUE_INPUT | OPTEE_MSG_ATTR_META;
   Arg->Params[1].U.Value.C = TEEC_LOGIN_PUBLIC;
-  Result = SetMsgParams (operation, &Arg->Params[2], &Bounce);
+  SetMsgParams (operation, &Arg->Params[2], &Bounce);
+  Origin = TEEC_ORIGIN_COMMS;
+  Result = OpteeCallWithArg (Arg);
   if (Result == TEEC_SUCCESS) {
-    Origin = TEEC_ORIGIN_COMMS;
-    Result = OpteeCallWithArg (Arg);
-    if (Result == TEEC_SUCCESS) {
-      OpenedSession = Arg->Session;
-      SecureResult  = Arg->Ret;
-      if ((Arg->Cmd != OPTEE_MSG_CMD_OPEN_SESSION) ||
-          (Arg->NumParams != TEEC_CONFIG_PAYLOAD_REF_COUNT + 2) ||
-          (Arg->Params[0].Attr != (OPTEE_MSG_ATTR_TYPE_VALUE_INPUT | OPTEE_MSG_ATTR_META)) ||
-          (Arg->Params[1].Attr != (OPTEE_MSG_ATTR_TYPE_VALUE_INPUT | OPTEE_MSG_ATTR_META)))
-      {
-        OpteeReject ("open response framing", Arg->NumParams, TEEC_ERROR_COMMUNICATION);
-        Result = TEEC_ERROR_COMMUNICATION;
-      } else {
-        Result = GetMsgParams (&Arg->Params[2], operation, &Bounce, SecureResult);
-        Origin = Arg->RetOrigin;
-        if (Result == TEEC_SUCCESS) {
-          session->ctx        = context;
-          session->session_id = OpenedSession;
-        }
+    OpenedSession = Arg->Session;
+    SecureResult  = Arg->Ret;
+    if ((Arg->Cmd != OPTEE_MSG_CMD_OPEN_SESSION) ||
+        (Arg->NumParams != TEEC_CONFIG_PAYLOAD_REF_COUNT + 2) ||
+        (Arg->Params[0].Attr != (OPTEE_MSG_ATTR_TYPE_VALUE_INPUT | OPTEE_MSG_ATTR_META)) ||
+        (Arg->Params[1].Attr != (OPTEE_MSG_ATTR_TYPE_VALUE_INPUT | OPTEE_MSG_ATTR_META)))
+    {
+      OpteeReject ("open response framing", Arg->NumParams, TEEC_ERROR_COMMUNICATION);
+      Result = TEEC_ERROR_COMMUNICATION;
+    } else {
+      Result = GetMsgParams (&Arg->Params[2], operation, &Bounce, SecureResult);
+      Origin = Arg->RetOrigin;
+      if (Result == TEEC_SUCCESS) {
+        session->ctx        = context;
+        session->session_id = OpenedSession;
       }
+    }
 
-      if ((SecureResult == TEEC_SUCCESS) && (Result != TEEC_SUCCESS)) {
-        // A rejected reply must not orphan the session that OP-TEE opened.
-        // Reuse the live argument allocation so cleanup cannot fail on OOM.
-        ZeroMem (Arg, OPTEE_MSG_ARG_SIZE (TEEC_CONFIG_PAYLOAD_REF_COUNT + 2));
-        Arg->Cmd     = OPTEE_MSG_CMD_CLOSE_SESSION;
-        Arg->Session = OpenedSession;
-        SecureResult = OpteeCallWithArg (Arg);
-        if (SecureResult == TEEC_SUCCESS) {
-          if ((Arg->Ret != TEEC_SUCCESS) || (Arg->Cmd != OPTEE_MSG_CMD_CLOSE_SESSION) ||
-              (Arg->Session != OpenedSession) || (Arg->NumParams != 0))
-          {
-            OpteeReject ("rejected open cleanup", Arg->Ret, TEEC_ERROR_COMMUNICATION);
-            MarkBroken ();
-          }
-        } else {
-          MarkBroken ();
-        }
+    // A rejected reply must not orphan the session that OP-TEE opened, and an
+    // unconfirmed close poisons the client. Reuse the live argument allocation
+    // so cleanup cannot fail on OOM.
+    if ((SecureResult == TEEC_SUCCESS) && (Result != TEEC_SUCCESS)) {
+      ZeroMem (Arg, OPTEE_MSG_ARG_SIZE (TEEC_CONFIG_PAYLOAD_REF_COUNT + 2));
+      if (CloseWithArg (Arg, OpenedSession) != TEEC_SUCCESS) {
+        MarkBroken ();
       }
     }
   }
 
-  FreeBounce (&Bounce);
   OpteeShmFreeOwned (Arg, OPTEE_SHM_CLIENT);
 Done:
   if (returnOrigin != NULL) {
@@ -765,23 +779,7 @@ OpteeClientCloseSession (
     return TEEC_ERROR_OUT_OF_MEMORY;
   }
 
-  Arg->Cmd     = OPTEE_MSG_CMD_CLOSE_SESSION;
-  Arg->Session = Session->session_id;
-  Result       = OpteeCallWithArg (Arg);
-  if (Result == TEEC_SUCCESS) {
-    if ((Arg->Cmd != OPTEE_MSG_CMD_CLOSE_SESSION) || (Arg->Session != Session->session_id) ||
-        (Arg->NumParams != 0))
-    {
-      OpteeReject ("close response framing", Arg->NumParams, TEEC_ERROR_COMMUNICATION);
-      Result = TEEC_ERROR_COMMUNICATION;
-    } else {
-      Result = Arg->Ret;
-      if (Result != TEEC_SUCCESS) {
-        OpteeReject ("close secure result", Result, Result);
-      }
-    }
-  }
-
+  Result = CloseWithArg (Arg, Session->session_id);
   OpteeShmFreeOwned (Arg, OPTEE_SHM_CLIENT);
   if (Result == TEEC_SUCCESS) {
     ZeroMem (Session, sizeof (*Session));
@@ -811,6 +809,11 @@ TEEC_InvokeCommand (
     goto Done;
   }
 
+  Result = CheckShape (operation, TRUE);
+  if (Result != TEEC_SUCCESS) {
+    goto Done;
+  }
+
   Arg = OpteeShmAllocOwned (OPTEE_MSG_ARG_SIZE (TEEC_CONFIG_PAYLOAD_REF_COUNT), SHM_PAGE_SIZE, OPTEE_SHM_CLIENT);
   if (Arg == NULL) {
     Result = TEEC_ERROR_OUT_OF_MEMORY;
@@ -821,7 +824,7 @@ TEEC_InvokeCommand (
   Arg->Func      = commandID;
   Arg->Session   = session->session_id;
   Arg->NumParams = TEEC_CONFIG_PAYLOAD_REF_COUNT;
-  Result = SetMsgParams (operation, Arg->Params, &Bounce);
+  Result         = SetMsgParams (operation, Arg->Params, &Bounce);
   if (Result == TEEC_SUCCESS) {
     Origin = TEEC_ORIGIN_COMMS;
     Result = OpteeCallWithArg (Arg);

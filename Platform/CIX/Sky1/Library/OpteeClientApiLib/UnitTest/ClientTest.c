@@ -7,36 +7,50 @@
 STATIC UINTN mResponseSize;
 STATIC UINT32 mResponseResult;
 STATIC UINTN mMutation;
+STATIC UINT8 *mCommand;
 STATIC UINT8 *mBounce;
-STATIC BOOLEAN mInOut;
 STATIC UINTN mSmcCalls;
 STATIC UINTN mRpcStep;
 STATIC OPTEE_MSG_ARG *mRpcArgument;
+STATIC CONST UINT8 mTpmCommand[10] = { 0x80, 0x01, 0x00, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x01, 0x7b };
 
+// FTPMDxe's submit (command INPUT, response INOUT) and revoke (four NONE).
 STATIC VOID Respond (ARM_SMC_ARGS *Args) {
   OPTEE_MSG_ARG *Arg = (VOID *)(UINTN)(((UINT64)Args->Arg1 << 32) | (UINT32)Args->Arg2);
   assert (Args->Arg0 == OPTEE_SMC_CALL_WITH_ARG);
   mSmcCalls++;
   if (Arg->Cmd == OPTEE_MSG_CMD_INVOKE_COMMAND) {
-    mBounce = (VOID *)(UINTN)Arg->Params[0].U.Tmem.BufPtr;
+    assert (Arg->NumParams == 4);
+    assert (Arg->Params[2].Attr == OPTEE_MSG_ATTR_TYPE_NONE && Arg->Params[3].Attr == OPTEE_MSG_ATTR_TYPE_NONE);
+    mCommand = (VOID *)(UINTN)Arg->Params[0].U.Tmem.BufPtr;
+    mBounce = (VOID *)(UINTN)Arg->Params[1].U.Tmem.BufPtr;
     if (mBounce != NULL) {
-      assert (Arg->Params[0].U.Tmem.Size == 16);
-      assert (Arg->Params[0].Attr == (mInOut ? OPTEE_MSG_ATTR_TYPE_TMEM_INOUT : OPTEE_MSG_ATTR_TYPE_TMEM_OUTPUT));
+      assert (Arg->Params[0].Attr == OPTEE_MSG_ATTR_TYPE_TMEM_INPUT);
+      assert (Arg->Params[0].U.Tmem.Size == sizeof (mTpmCommand) && Arg->Params[0].U.Tmem.ShmRef == (UINTN)mCommand);
+      assert (Arg->Params[1].Attr == OPTEE_MSG_ATTR_TYPE_TMEM_INOUT);
+      assert (Arg->Params[1].U.Tmem.Size == 16 && Arg->Params[1].U.Tmem.ShmRef == (UINTN)mBounce);
       for (UINTN I = 0; I < 4096; I++) {
-        assert (mBounce[I] == (mInOut && I < 16 ? 0xA6 : 0));
+        assert (mCommand[I] == (I < sizeof (mTpmCommand) ? mTpmCommand[I] : 0));
+        assert (mBounce[I] == (I < 16 ? 0xA6 : 0));
       }
       memset (mBounce, 0x5C, 16);
       if (mMutation != 0) {
         CopyMem (mBounce, "SECRET-CANARY", sizeof ("SECRET-CANARY"));
       }
+      Arg->Params[1].U.Tmem.Size = mResponseSize;
+    } else {
+      assert (mCommand == NULL && Arg->Params[0].Attr == OPTEE_MSG_ATTR_TYPE_NONE);
+      assert (Arg->Params[1].Attr == OPTEE_MSG_ATTR_TYPE_NONE);
     }
-    Arg->Params[0].U.Tmem.Size = mResponseSize;
     switch (mMutation) {
-      case 1: Arg->Params[0].Attr = OPTEE_MSG_ATTR_TYPE_TMEM_INPUT; break;
-      case 2: Arg->Params[0].U.Tmem.ShmRef++; break;
-      case 3: Arg->Params[0].U.Tmem.BufPtr = 1; break;
+      case 1: Arg->Params[1].Attr = OPTEE_MSG_ATTR_TYPE_TMEM_INPUT; break;
+      case 2: Arg->Params[1].U.Tmem.ShmRef++; break;
+      case 3: Arg->Params[1].U.Tmem.BufPtr = 1; break;
       case 4: Arg->Session++; break;
       case 5: Arg->NumParams = MAX_UINT32; break;
+      case 10: Arg->Params[3].Attr = OPTEE_MSG_ATTR_TYPE_VALUE_INPUT; break;
+      case 11: Arg->Func++; break;
+      case 12: Arg->Params[0].U.Tmem.ShmRef++; break;
     }
   } else if (Arg->Cmd == OPTEE_MSG_CMD_OPEN_SESSION) {
     STATIC CONST UINT8 Uuid[] = {0xbc,0x50,0xd9,0x71,0xd4,0xc9,0x42,0xc4,0x82,0xcb,0x34,0x3f,0xb7,0xf3,0x78,0x96};
@@ -44,6 +58,7 @@ STATIC VOID Respond (ARM_SMC_ARGS *Args) {
     assert (Arg->Params[0].Attr == (OPTEE_MSG_ATTR_META | OPTEE_MSG_ATTR_TYPE_VALUE_INPUT));
     assert (memcmp (&Arg->Params[0].U.Value, Uuid, 16) == 0);
     assert (Arg->Params[1].U.Value.C == TEEC_LOGIN_PUBLIC);
+    for (UINTN I = 2; I < 6; I++) { assert (Arg->Params[I].Attr == OPTEE_MSG_ATTR_TYPE_NONE); }
     Arg->Session = 19;
     if ((mMutation == 6) || (mMutation == 9)) { Arg->Params[2].Attr = OPTEE_MSG_ATTR_TYPE_VALUE_OUTPUT; }
     if (mMutation == 7) { Arg->NumParams = 17; }
@@ -59,41 +74,121 @@ STATIC VOID Respond (ARM_SMC_ARGS *Args) {
   Args->Arg0 = OPTEE_SMC_RETURN_OK;
 }
 
+STATIC VOID SubmitOperation (TEEC_Operation *Op, UINT8 *Out) {
+  ZeroMem (Op, sizeof (*Op));
+  memset (Out, 0xA6, 18);
+  Op->paramTypes = TEEC_PARAM_TYPES (TEEC_MEMREF_TEMP_INPUT, TEEC_MEMREF_TEMP_INOUT, TEEC_NONE, TEEC_NONE);
+  Op->params[0].tmpref.buffer = (VOID *)mTpmCommand;
+  Op->params[0].tmpref.size = sizeof (mTpmCommand);
+  Op->params[1].tmpref.buffer = Out + 1;
+  Op->params[1].tmpref.size = 16;
+}
+
+STATIC VOID AssertScrubbed (VOID) {
+  for (UINTN J = 0; J < 4096; J++) { assert (mCommand[J] == 0 && mBounce[J] == 0); }
+}
+
 STATIC VOID InvokeSizes (VOID) {
   STATIC CONST UINTN Lengths[] = {0, 1, 9, 10, 16, 17, (UINTN)MAX_UINT32 + 1};
   TEEC_Context Ctx = { 1 };
   TEEC_Session Session = { &Ctx, 7 };
-  for (UINTN Type = 0; Type < 2; Type++) {
-    for (UINTN Result = 0; Result < 3; Result++) {
-      for (UINTN I = 0; I < ARRAY_SIZE (Lengths); I++) {
-        TEEC_Operation Op = { 0 };
-        UINT8 Out[18];
-        memset (Out, 0xA6, sizeof (Out));
-        mInOut = Type != 0;
-        Op.paramTypes = TEEC_PARAM_TYPES (mInOut ? TEEC_MEMREF_TEMP_INOUT : TEEC_MEMREF_TEMP_OUTPUT, 0, 0, 0);
-        Op.params[0].tmpref.buffer = Out + 1;
-        Op.params[0].tmpref.size = 16;
-        TestSmcHook = Respond;
-        mResponseSize = Lengths[I];
-        mResponseResult = Result == 0 ? TEEC_SUCCESS : (Result == 1 ? TEEC_ERROR_SHORT_BUFFER : TEEC_ERROR_GENERIC);
-        TEEC_Result Expected = Result == 0 && Lengths[I] > 16 ? TEEC_ERROR_SHORT_BUFFER : mResponseResult;
-        assert (TEEC_InvokeCommand (&Session, 42, &Op, NULL) == Expected);
-        if (mResponseResult != TEEC_SUCCESS) {
-          TestExpectDiagnostic ("secure result", mResponseResult, mResponseResult);
-        } else if (Expected != TEEC_SUCCESS) {
-          TestExpectDiagnostic ("response capacity", Lengths[I], TEEC_ERROR_SHORT_BUFFER);
-        } else {
-          assert (TestDiagnosticCount == 0);
-        }
-        assert (Op.params[0].tmpref.size == (Result == 2 ? 16 : Lengths[I]));
-        for (UINTN J = 0; J < sizeof (Out); J++) {
-          assert (Out[J] == (Expected == TEEC_SUCCESS && J > 0 && J <= Lengths[I] ? 0x5C : 0xA6));
-        }
-        for (UINTN J = 0; J < 4096; J++) { assert (mBounce[J] == 0); }
+  for (UINTN Result = 0; Result < 3; Result++) {
+    for (UINTN I = 0; I < ARRAY_SIZE (Lengths); I++) {
+      TEEC_Operation Op;
+      UINT8 Out[18];
+      SubmitOperation (&Op, Out);
+      TestSmcHook = Respond;
+      mResponseSize = Lengths[I];
+      mResponseResult = Result == 0 ? TEEC_SUCCESS : (Result == 1 ? TEEC_ERROR_SHORT_BUFFER : TEEC_ERROR_GENERIC);
+      TEEC_Result Expected = Result == 0 && Lengths[I] > 16 ? TEEC_ERROR_SHORT_BUFFER : mResponseResult;
+      assert (TEEC_InvokeCommand (&Session, 42, &Op, NULL) == Expected);
+      if (mResponseResult != TEEC_SUCCESS) {
+        TestExpectDiagnostic ("secure result", mResponseResult, mResponseResult);
+      } else if (Expected != TEEC_SUCCESS) {
+        TestExpectDiagnostic ("response capacity", Lengths[I], TEEC_ERROR_SHORT_BUFFER);
+      } else {
+        assert (TestDiagnosticCount == 0);
       }
+      assert (Op.params[1].tmpref.size == (Result == 2 ? 16 : Lengths[I]));
+      for (UINTN J = 0; J < sizeof (Out); J++) {
+        assert (Out[J] == (Expected == TEEC_SUCCESS && J > 0 && J <= Lengths[I] ? 0x5C : 0xA6));
+      }
+      AssertScrubbed ();
     }
   }
-  mInOut = FALSE;
+}
+
+// Production submit and revoke complete, publish exactly the reply, and
+// leave every shared page scrubbed and free.
+STATIC VOID RoundTrip (VOID) {
+  TEEC_Context Ctx = { 1 };
+  TEEC_Session Session = { &Ctx, 7 };
+  TEEC_Operation Op;
+  UINT8 Out[18];
+  UINT32 Origin = 0;
+  OPTEE_CLIENT_DIAGNOSTICS Diag;
+  TestSmcHook = Respond; mResponseResult = TEEC_SUCCESS; mResponseSize = 12;
+  SubmitOperation (&Op, Out);
+  assert (TEEC_InvokeCommand (&Session, 2, &Op, &Origin) == TEEC_SUCCESS);
+  assert (Origin == TEEC_ORIGIN_TRUSTED_APP && Op.params[1].tmpref.size == 12);
+  for (UINTN J = 0; J < sizeof (Out); J++) { assert (Out[J] == (J > 0 && J <= 12 ? 0x5C : 0xA6)); }
+  AssertScrubbed ();
+  ZeroMem (&Op, sizeof (Op));
+  Op.paramTypes = TEEC_PARAM_TYPES (TEEC_NONE, TEEC_NONE, TEEC_NONE, TEEC_NONE);
+  Origin = 0;
+  assert (TEEC_InvokeCommand (&Session, 3, &Op, &Origin) == TEEC_SUCCESS);
+  assert (Origin == TEEC_ORIGIN_TRUSTED_APP && mSmcCalls == 2);
+  OpteeClientGetDiagnostics (&Diag);
+  assert (Diag.Rejects == 0 && !Diag.Broken);
+  VOID *All = OpteeShmAllocOwned (TEST_POOL_SIZE, 4096, OPTEE_SHM_CLIENT);
+  assert (All != NULL);
+  OpteeShmFreeOwned (All, OPTEE_SHM_CLIENT);
+}
+
+// Every other outgoing shape is refused before shared memory or the secure
+// world is touched; TestSmcHook stays NULL, so any SMC aborts.
+STATIC VOID Shapes (VOID) {
+  STATIC UINT8 Untouched[4096];
+  STATIC CONST UINT32 Extra[] = { 0x10000, 0x10000 | 0x75, 0x80000000 };
+  TEEC_Context Ctx = { 1 };
+  TEEC_Session Session = { &Ctx, 7 };
+  TEEC_Session Opened = { NULL, 0 };
+  TEEC_UUID Uuid = {0xbc50d971,0xd4c9,0x42c4,{0x82,0xcb,0x34,0x3f,0xb7,0xf3,0x78,0x96}};
+  UINT8 Buffer[16];
+  UINT32 Rejects = 0;
+  OPTEE_CLIENT_DIAGNOSTICS Diag;
+  memset (Untouched, 0xA7, sizeof (Untouched));
+  for (UINTN I = 0; I < 0x10000 + ARRAY_SIZE (Extra); I++) {
+    TEEC_Operation Op = { 0 };
+    UINT32 Origin;
+    Op.paramTypes = I < 0x10000 ? (UINT32)I : Extra[I - 0x10000];
+    for (UINTN P = 0; P < 4; P++) { Op.params[P].tmpref.buffer = Buffer; Op.params[P].tmpref.size = sizeof (Buffer); }
+    if ((Op.paramTypes != 0) && (Op.paramTypes != 0x75)) {
+      Origin = 0;
+      assert (TEEC_InvokeCommand (&Session, 42, &Op, &Origin) == TEEC_ERROR_NOT_SUPPORTED);
+      assert (Origin == TEEC_ORIGIN_API);
+      TestExpectDiagnostic ("unsupported operation shape", Op.paramTypes, TEEC_ERROR_NOT_SUPPORTED);
+      Rejects++;
+    }
+    if (Op.paramTypes != 0) {
+      Origin = 0;
+      assert (TEEC_OpenSession (&Ctx, &Opened, &Uuid, TEEC_LOGIN_PUBLIC, NULL, &Op, &Origin) == TEEC_ERROR_NOT_SUPPORTED);
+      assert (Origin == TEEC_ORIGIN_API && Opened.ctx == NULL);
+      TestExpectDiagnostic ("unsupported operation shape", Op.paramTypes, TEEC_ERROR_NOT_SUPPORTED);
+      Rejects++;
+    }
+    assert (memcmp (TestPool, Untouched, sizeof (Untouched)) == 0);
+  }
+  for (UINTN P = 0; P < 2; P++) {
+    TEEC_Operation Op;
+    UINT8 Out[18];
+    SubmitOperation (&Op, Out);
+    Op.params[P].tmpref.buffer = NULL;
+    assert (TEEC_InvokeCommand (&Session, 42, &Op, NULL) == TEEC_ERROR_BAD_PARAMETERS);
+    assert (memcmp (TestPool, Untouched, sizeof (Untouched)) == 0);
+  }
+  OpteeClientGetDiagnostics (&Diag);
+  assert (Diag.Rejects == Rejects && !Diag.Broken && TestDiagnosticCount == 0);
 }
 
 STATIC VOID ConfigFailures (VOID) {
@@ -263,24 +358,24 @@ int main (int Argc, char **Argv) {
   } else if (strcmp (Argv[1], "size") == 0) {
     InvokeSizes ();
   } else if (strcmp (Argv[1], "metadata") == 0) {
+    STATIC CONST UINTN Mutations[] = { 1, 2, 3, 4, 5, 10, 11, 12 };
     TEEC_Context Ctx = { 1 };
     TEEC_Session Session = { &Ctx, 7 };
-    for (mMutation = 1; mMutation <= 5; mMutation++) {
-      TEEC_Operation Op = { 0 }; UINT8 Out[16];
-      memset (Out, 0xA6, sizeof (Out));
-      TestClearDiagnostics ();
-      Op.paramTypes = TEEC_PARAM_TYPES (TEEC_MEMREF_TEMP_OUTPUT, 0, 0, 0);
-      Op.params[0].tmpref.buffer = Out; Op.params[0].tmpref.size = 16;
+    for (UINTN M = 0; M < ARRAY_SIZE (Mutations); M++) {
+      TEEC_Operation Op; UINT8 Out[18];
+      SubmitOperation (&Op, Out);
+      mMutation = Mutations[M];
       mResponseSize = 10; mResponseResult = TEEC_SUCCESS; TestSmcHook = Respond;
       assert (TEEC_InvokeCommand (&Session, 42, &Op, NULL) == TEEC_ERROR_COMMUNICATION);
       switch (mMutation) {
         case 1: TestExpectDiagnostic ("response attribute", OPTEE_MSG_ATTR_TYPE_TMEM_INPUT, TEEC_ERROR_COMMUNICATION); break;
-        case 2: case 3: TestExpectCheck ("response memref"); break;
-        case 4: case 5: TestExpectCheck ("invoke response framing"); break;
+        case 10: TestExpectDiagnostic ("response attribute", OPTEE_MSG_ATTR_TYPE_VALUE_INPUT, TEEC_ERROR_COMMUNICATION); break;
+        case 2: case 3: case 12: TestExpectCheck ("response memref"); break;
+        default: TestExpectCheck ("invoke response framing"); break;
       }
-      assert (Op.params[0].tmpref.size == 16);
+      assert (Op.params[1].tmpref.size == 16);
       for (UINTN J = 0; J < sizeof (Out); J++) { assert (Out[J] == 0xA6); }
-      for (UINTN J = 0; J < 4096; J++) { assert (mBounce[J] == 0); }
+      AssertScrubbed ();
     }
   } else if (strcmp (Argv[1], "close") == 0) {
     TEEC_Context Ctx = { 1 }; TEEC_Session Session = { &Ctx, 7 };
@@ -347,7 +442,7 @@ int main (int Argc, char **Argv) {
     assert (mSmcCalls == 2);
     mMutation = 9;
     assert (TEEC_OpenSession (&Ctx, &Session, &Uuid, TEEC_LOGIN_PUBLIC, NULL, NULL, NULL) == TEEC_ERROR_COMMUNICATION);
-    TestExpectCheck ("rejected open cleanup");
+    TestExpectCheck ("close response framing");
     // The cleanup call, not the open, abandoned the secure thread.
     OPTEE_CLIENT_DIAGNOSTICS Diag;
     OpteeClientGetDiagnostics (&Diag);
@@ -356,13 +451,22 @@ int main (int Argc, char **Argv) {
     assert (Session.ctx == NULL && Session.session_id == 0);
     assert (mSmcCalls == 4);
   } else if (strcmp (Argv[1], "partial") == 0) {
-    TEEC_Context Ctx = { 1 }; TEEC_Session Session = { &Ctx, 7 }; TEEC_Operation Op = { 0 };
-    UINT8 Input[16]; memset (Input, 0x5C, sizeof (Input));
-    Op.paramTypes = TEEC_PARAM_TYPES (TEEC_MEMREF_TEMP_INPUT, TEEC_MEMREF_WHOLE, 0, 0);
-    Op.params[0].tmpref.buffer = Input; Op.params[0].tmpref.size = sizeof (Input);
-    assert (TEEC_InvokeCommand (&Session, 42, &Op, NULL) == TEEC_ERROR_NOT_SUPPORTED);
-    for (UINTN I = 0; I < 8192; I++) { assert (TestPool[I] == 0); }
-    assert (OpteeShmAllocOwned (TEST_POOL_SIZE, 4096, OPTEE_SHM_CLIENT) != NULL);
+    // The response buffer cannot be allocated: the argument and command pages
+    // are scrubbed and released, and nothing reaches the TA or the caller.
+    TEEC_Context Ctx = { 1 }; TEEC_Session Session = { &Ctx, 7 }; TEEC_Operation Op; UINT8 Out[18];
+    UINT8 *Tail = TestPool + TEST_POOL_SIZE - 8192;
+    UINT32 Origin = 0;
+    assert (OpteeShmAllocOwned (TEST_POOL_SIZE - 8192, 4096, OPTEE_SHM_CLIENT) == TestPool);
+    SubmitOperation (&Op, Out);
+    assert (TEEC_InvokeCommand (&Session, 42, &Op, &Origin) == TEEC_ERROR_OUT_OF_MEMORY);
+    assert (Origin == TEEC_ORIGIN_API && Op.params[1].tmpref.size == 16);
+    for (UINTN I = 0; I < sizeof (Out); I++) { assert (Out[I] == 0xA6); }
+    for (UINTN I = 0; I < 8192; I++) { assert (Tail[I] == 0); }
+    assert (OpteeShmAllocOwned (8192, 4096, OPTEE_SHM_CLIENT) == Tail);
+  } else if (strcmp (Argv[1], "shapes") == 0) {
+    Shapes ();
+  } else if (strcmp (Argv[1], "roundtrip") == 0) {
+    RoundTrip ();
   } else if (strcmp (Argv[1], "rpc") == 0) {
     OPTEE_MSG_ARG *Arg = OpteeShmAllocOwned (OPTEE_MSG_ARG_SIZE (0), 4096, OPTEE_SHM_CLIENT);
     assert (Arg != NULL); TestSmcHook = RpcConversation;
