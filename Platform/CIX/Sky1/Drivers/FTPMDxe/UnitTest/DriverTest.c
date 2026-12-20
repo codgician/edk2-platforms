@@ -168,7 +168,9 @@ Response (
   EFI_STATUS          Status;
   UINTN               Byte;
   BOOLEAN             Copied;
+  UINT8               Command[sizeof (mCommand)];
 
+  memcpy (Command, mCommand, sizeof (Command));
   memset (Mock.Response, 0x3C, sizeof (Mock.Response));
   TestHeader (Mock.Response, Row->Tag, Row->Header);
   Mock.InvokeResult  = Row->Result;
@@ -176,6 +178,7 @@ Response (
   Mock.ResponseBytes = Row->Unwritten ? 0 : TEST_TPM_MAX;
   Status             = Submit (&Size);
   assert_int_equal (Status, Row->Expect);
+  assert_memory_equal (mCommand, Command, sizeof (mCommand));
   assert_int_equal (Size, (Status == EFI_SUCCESS || Status == EFI_BUFFER_TOO_SMALL) ? Row->Returned : 0);
   for (Byte = 0; Byte < sizeof (mOutput); Byte++) {
     Copied = (Status == EFI_SUCCESS) && (Byte >= 1) && (Byte <= Row->Returned);
@@ -186,6 +189,56 @@ Response (
   assert_int_equal (TestUsable (), !Row->Unusable);
   assert_int_equal (Mock.TaRevokes, Row->Unusable);
   assert_int_equal (Mock.RevokedSignals, Row->Unusable);
+}
+
+typedef struct {
+  TEEC_Result    Result;
+  BOOLEAN        Broken;  ///< The OP-TEE client latched broken.
+} CLIENT_ROW;
+
+STATIC CONST CLIENT_ROW  mClientRows[] = {
+  // A thread-limit or unknown-function SMC breaks the client, which then
+  // refuses every call: the session is lost.
+  { TEEC_ERROR_BUSY,            TRUE  },
+  { TEEC_ERROR_NOT_IMPLEMENTED, TRUE  },
+  { TEEC_ERROR_BAD_PARAMETERS,  TRUE  },
+  // The same results from the TA through a healthy client lose only the command.
+  { TEEC_ERROR_BUSY,            FALSE },
+  { TEEC_ERROR_NOT_IMPLEMENTED, FALSE },
+};
+
+/** A broken client is a lost session, whatever result the command carried. **/
+STATIC void
+ClientBroken (
+  void  **State
+  )
+{
+  CONST CLIENT_ROW  *Row = *State;
+  UINT32            Size = 32;
+  UINTN             Byte;
+  UINTN             Calls;
+
+  TestReadyToBoot ();
+  Mock.InvokeResult             = Row->Result;
+  Mock.ClientDiagnostics.Broken = Row->Broken;
+  assert_int_equal (Submit (&Size), EFI_DEVICE_ERROR);
+  assert_int_equal (Size, 0);
+  for (Byte = 0; Byte < sizeof (mOutput); Byte++) {
+    assert_int_equal (mOutput[Byte], 0xA5);
+  }
+
+  assert_int_equal (TestUsable (), !Row->Broken);
+  assert_int_equal (Mock.RevokedSignals, Row->Broken);
+  assert_int_equal (Mock.TaRevokes, Row->Broken);
+
+  // A lost session is refused before the client; a healthy one is retried.
+  Calls = Mock.Invocations + Mock.TaRevokes;
+  Size  = 32;
+  assert_int_equal (Submit (&Size), Row->Broken ? EFI_NOT_READY : EFI_DEVICE_ERROR);
+  assert_int_equal (Mock.Invocations + Mock.TaRevokes, Calls + !Row->Broken);
+  TestExitBootServices ();
+  assert_string_equal (Field (TestAcpiStatusText (), "stage"), Row->Broken ? "ebs-held" : "ebs-close");
+  assert_int_equal (Mock.RevokedSignals, Row->Broken);
 }
 
 /** A well-framed TPM error is the caller's to handle, not a transport fault. **/
@@ -265,6 +318,24 @@ CapabilityConsumer (
   assert_memory_equal (&Capability, Data, sizeof (Data));
 }
 
+/** OEMF as the OS reads it after an unrevoked close attempt; checksum included. **/
+STATIC VOID
+AssertClosed (
+  UINTN        Closes,
+  TEEC_Result  Result
+  )
+{
+  CHAR8  Expected[16];
+
+  assert_string_equal (Field (TestAcpiStatusText (), "stage"), "ebs-close");
+  snprintf (Expected, sizeof (Expected), "%u", (unsigned)Closes);
+  assert_string_equal (Field (TestAcpiStatusText (), "closes"), Expected);
+  snprintf (Expected, sizeof (Expected), "0x%X", Result);
+  assert_string_equal (Field (TestAcpiStatusText (), "close"), Expected);
+  assert_string_equal (Field (TestAcpiStatusText (), "held"), "0");
+  assert_string_equal (Field (TestAcpiStatusText (), "revoked"), "-");
+}
+
 STATIC CONST TEEC_Result  mCloseRows[] = {
   TEEC_SUCCESS, TEEC_ERROR_GENERIC, TEEC_ERROR_OUT_OF_MEMORY, TEEC_ERROR_COMMUNICATION, TEEC_ERROR_BUSY
 };
@@ -281,12 +352,16 @@ Close (
 {
   CONST TEEC_Result  *Row   = *State;
   BOOLEAN            Failed = (*Row != TEEC_SUCCESS);
-  UINTN              Writes = Mock.VariableWrites;
-  UINTN              Serial = strlen (Mock.Serial);
+  UINTN              Writes;
+  UINTN              Serial;
 
+  TestReadyToBoot ();
+  Writes           = Mock.VariableWrites;
+  Serial           = strlen (Mock.Serial);
   Mock.CloseResult = *Row;
   TestExitBootServices ();
   assert_int_equal (Mock.CheckedCloses, 1);
+  AssertClosed (1, *Row);
   assert_true (Mock.CloseSawRevokedReadiness);
   assert_int_equal (TestSessionStillOpen (), Failed);
   AssertRefused ();
@@ -303,6 +378,7 @@ Close (
     assert_false (TestSessionStillOpen ());
     TestExitBootServices ();
     assert_int_equal (Mock.CheckedCloses, 3);
+    AssertClosed (3, TEEC_SUCCESS);
   }
 }
 
@@ -899,6 +975,7 @@ main (
   STATIC HOST_TESTS  Tests;
 
   HOST_ROWS (&Tests, Response, Before, mResponseRows);
+  HOST_ROWS (&Tests, ClientBroken, Before, mClientRows);
   HOST_TEST (&Tests, TpmError, Before);
   HOST_TEST (&Tests, CommandContract, Before);
   HOST_TEST (&Tests, CapabilityConsumer, Before);

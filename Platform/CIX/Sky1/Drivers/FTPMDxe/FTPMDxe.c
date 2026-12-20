@@ -613,11 +613,12 @@ ExchangeCommand (
   OUT    UINT32       *Origin
   )
 {
-  TEEC_Operation  Operation;
-  UINT32          Capacity;
-  UINTN           ResponseSize;
-  UINT16          Tag;
-  EFI_STATUS      Status;
+  TEEC_Operation            Operation;
+  OPTEE_CLIENT_DIAGNOSTICS  Client;
+  UINT32                    Capacity;
+  UINTN                     ResponseSize;
+  UINT16                    Tag;
+  EFI_STATUS                Status;
 
   //
   // The client copies the command into shared memory before the TA runs.
@@ -661,10 +662,14 @@ ExchangeCommand (
         Status      = EFI_SUCCESS;
       }
     }
-  } else if ((*Result == TEEC_ERROR_TARGET_DEAD) || (*Result == TEEC_ERROR_COMMUNICATION) ||
-             (*Result == TEEC_ERROR_BAD_STATE) || (*Result == TEEC_ERROR_SECURITY))
-  {
-    mSessionUsable = FALSE;
+  } else {
+    // A client latched broken (thread limit, unknown SMC) refuses every later call.
+    OpteeClientGetDiagnostics (&Client);
+    if (Client.Broken || (*Result == TEEC_ERROR_TARGET_DEAD) || (*Result == TEEC_ERROR_COMMUNICATION) ||
+        (*Result == TEEC_ERROR_BAD_STATE) || (*Result == TEEC_ERROR_SECURITY))
+    {
+      mSessionUsable = FALSE;
+    }
   }
 
   if ((Status == EFI_DEVICE_ERROR) &&
