@@ -1,7 +1,8 @@
 /** @file
-  Host tests for the setup variable initialisers: every stored size is
-  either trusted exactly, migrated from a known layout, or replaced with
-  current-size defaults; nothing is written beyond or read past a buffer.
+  Host tests for the setup variable initialisers: a stored variable is kept
+  only at exactly the current size; a missing or wrong-size one is replaced
+  by current-size NV|BS defaults; any other read error is returned with no
+  write; and the setup variable can never pick the TPM backend.
 
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
@@ -14,6 +15,7 @@
 #include <Library/BaseLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiRuntimeServicesTableLib.h>
+#include <Library/ConfigParamsDataBlockLib.h>
 #include <PlatformSetupVar.h>
 #include <Guid/NetworkStackSetup.h>
 
@@ -38,6 +40,12 @@ VOID
 EFIAPI
 ConstructSetupVariable (
   PLATFORM_SETUP_DATA  *PlatformSetupVar
+  );
+
+VOID
+EFIAPI
+UpdateConfigParams (
+  CONFIG_PARAMS_DATA_BLOCK  *ConfigData
   );
 
 EFI_GUID  gPlatformSetupVariableGuid = CIX_PLATFORM_SETUP_VARIABLE_GUID;
@@ -152,220 +160,149 @@ UseVariable (
 }
 
 STATIC VOID
-StoreVariable (
-  CONST VOID  *Data,
-  UINTN       Size
-  )
-{
-  assert_true (Size <= sizeof (mVariable.Data));
-  mVariable.Exists     = TRUE;
-  mVariable.Attributes = SETUP_ATTR;
-  mVariable.Size       = Size;
-  CopyMem (mVariable.Data, Data, Size);
-}
-
-STATIC VOID
 StorePattern (
   UINTN  Size
   )
 {
-  UINT8  Pattern[sizeof (mVariable.Data)];
   UINTN  Index;
 
   // Never 0 or 1, so stored bytes cannot pass for defaults.
+  assert_true (Size <= sizeof (mVariable.Data));
   for (Index = 0; Index < Size; Index++) {
-    Pattern[Index] = (UINT8)(0x80 | (Index & 0x7F));
+    mVariable.Data[Index] = (UINT8)(0x80 | (Index & 0x7F));
   }
 
-  StoreVariable (Pattern, Size);
+  mVariable.Exists     = TRUE;
+  mVariable.Attributes = SETUP_ATTR;
+  mVariable.Size       = Size;
 }
 
-STATIC VOID
-ExpectWritten (
-  CONST VOID  *Expected,
-  UINTN       Size
-  )
-{
-  assert_int_equal (mVariable.Writes, 1);
-  assert_int_equal (mVariable.Attributes, SETUP_ATTR);
-  assert_int_equal (mVariable.Size, Size);
-  assert_memory_equal (mVariable.Data, Expected, Size);
-}
+typedef struct {
+  CHAR16        *Name;
+  EFI_GUID      *Guid;
+  EFI_STATUS    (*Init)(
+    VOID
+    );
+  UINTN         Size;
+  UINTN         ShortSize;  // 0: the layout has no shorter non-empty size.
+} SETUP_VARIABLE_CASE;
 
 STATIC VOID
-SetupDefaults (
-  PLATFORM_SETUP_DATA  *Defaults
+CheckVariable (
+  CONST SETUP_VARIABLE_CASE  *Case,
+  CONST VOID                 *Defaults
   )
 {
-  ZeroMem (Defaults, sizeof (*Defaults));
-  ConstructSetupVariable (Defaults);
-}
+  CONST UINTN  WrongSizes[] = { Case->ShortSize, sizeof (mVariable.Data) };
+  UINT8        Before[sizeof (mVariable.Data)];
+  UINTN        Index;
 
-STATIC VOID
-SetupNotFoundCreatesDefaults (
-  VOID  **State
-  )
-{
-  PLATFORM_SETUP_DATA  Defaults;
+  // Absent, short and oversized: replaced by exact-size NV|BS defaults.
+  for (Index = 0; Index <= ARRAY_SIZE (WrongSizes); Index++) {
+    UseVariable (Case->Name, Case->Guid);
+    if (Index > 0) {
+      if (WrongSizes[Index - 1] == 0) {
+        continue;
+      }
 
-  UseVariable (PLATFORM_SETUP_VAR, &gPlatformSetupVariableGuid);
-  assert_int_equal (PlatformSetupVariableInit (), EFI_SUCCESS);
-  SetupDefaults (&Defaults);
-  ExpectWritten (&Defaults, sizeof (Defaults));
-  assert_int_equal (Defaults.TPMDeviceSelect, 1);
-  assert_int_equal (Defaults.CpuShareInfo, 0x12345678);
-}
-
-STATIC VOID
-SetupExactSizeIsKept (
-  VOID  **State
-  )
-{
-  UINT8  Before[sizeof (PLATFORM_SETUP_DATA)];
-
-  UseVariable (PLATFORM_SETUP_VAR, &gPlatformSetupVariableGuid);
-  StorePattern (sizeof (PLATFORM_SETUP_DATA));
-  CopyMem (Before, mVariable.Data, sizeof (Before));
-  assert_int_equal (PlatformSetupVariableInit (), EFI_SUCCESS);
-  assert_int_equal (mVariable.Writes, 0);
-  assert_memory_equal (mVariable.Data, Before, sizeof (Before));
-}
-
-STATIC VOID
-SetupOversizedGetsDefaults (
-  VOID  **State
-  )
-{
-  PLATFORM_SETUP_DATA  Defaults;
-
-  UseVariable (PLATFORM_SETUP_VAR, &gPlatformSetupVariableGuid);
-  StorePattern (sizeof (mVariable.Data));
-  assert_int_equal (PlatformSetupVariableInit (), EFI_SUCCESS);
-  SetupDefaults (&Defaults);
-  ExpectWritten (&Defaults, sizeof (Defaults));
-}
-
-STATIC VOID
-SetupUnknownShortGetsDefaults (
-  VOID  **State
-  )
-{
-  PLATFORM_SETUP_DATA  Defaults;
-
-  // Beta2/2025Q3 and Beta1 RC3 layouts share this size with different orders.
-  UseVariable (PLATFORM_SETUP_VAR, &gPlatformSetupVariableGuid);
-  StorePattern (224);
-  assert_int_equal (PlatformSetupVariableInit (), EFI_SUCCESS);
-  SetupDefaults (&Defaults);
-  ExpectWritten (&Defaults, sizeof (Defaults));
-
-  UseVariable (PLATFORM_SETUP_VAR, &gPlatformSetupVariableGuid);
-  StorePattern (1);
-  assert_int_equal (PlatformSetupVariableInit (), EFI_SUCCESS);
-  ExpectWritten (&Defaults, sizeof (Defaults));
-}
-
-STATIC VOID
-Setup2025Q4IsMigrated (
-  VOID  **State
-  )
-{
-  PLATFORM_SETUP_DATA  Current;
-  PLATFORM_SETUP_DATA  Defaults;
-  UINT8                Legacy[sizeof (PLATFORM_SETUP_DATA)];
-  UINTN                Role;
-  UINTN                Tail;
-  UINTN                Index;
-
-  //
-  // A 2025Q4 variable is the current layout without Usb3Control0DataRole and
-  // the trailing SmmuEnable, SPEEnable and FastBootHotKeyEnable.
-  //
-  for (Index = 0; Index < sizeof (Current); Index++) {
-    ((UINT8 *)&Current)[Index] = (UINT8)(0x80 | (Index & 0x7F));
-  }
-
-  Role = OFFSET_OF (PLATFORM_SETUP_DATA, Usb3Control0DataRole);
-  Tail = OFFSET_OF (PLATFORM_SETUP_DATA, SmmuEnable);
-  assert_int_equal (Tail + 3, sizeof (Current));
-  CopyMem (Legacy, &Current, Role);
-  CopyMem (Legacy + Role, (UINT8 *)&Current + Role + 1, Tail - Role - 1);
-
-  UseVariable (PLATFORM_SETUP_VAR, &gPlatformSetupVariableGuid);
-  StoreVariable (Legacy, sizeof (Current) - 4);
-  assert_int_equal (PlatformSetupVariableInit (), EFI_SUCCESS);
-
-  SetupDefaults (&Defaults);
-  Current.Usb3Control0DataRole = Defaults.Usb3Control0DataRole;
-  Current.SmmuEnable           = Defaults.SmmuEnable;
-  Current.SPEEnable            = Defaults.SPEEnable;
-  Current.FastBootHotKeyEnable = Defaults.FastBootHotKeyEnable;
-  Current.TPMDeviceSelect      = Defaults.TPMDeviceSelect;
-  ExpectWritten (&Current, sizeof (Current));
-}
-
-STATIC VOID
-SetupReadErrorIsNotOverwritten (
-  VOID  **State
-  )
-{
-  UseVariable (PLATFORM_SETUP_VAR, &gPlatformSetupVariableGuid);
-  StorePattern (sizeof (PLATFORM_SETUP_DATA));
-  mVariable.ReadStatus = EFI_DEVICE_ERROR;
-  assert_int_equal (PlatformSetupVariableInit (), EFI_DEVICE_ERROR);
-  assert_int_equal (mVariable.Writes, 0);
-}
-
-STATIC VOID
-NetworkStackSizes (
-  VOID  **State
-  )
-{
-  STATIC CONST UINTN  BadSizes[] = { 0, 3, 64 };
-  NETWORK_STACK       Defaults = { 1, 1, 1, 1, 1 };
-  UINT8               Before[sizeof (NETWORK_STACK)];
-  UINTN               Index;
-
-  for (Index = 0; Index < ARRAY_SIZE (BadSizes); Index++) {
-    UseVariable (NETWORK_STACK_VAR, &gEfiNetworkStackSetupGuid);
-    if (BadSizes[Index] != 0) {
-      StorePattern (BadSizes[Index]);
+      StorePattern (WrongSizes[Index - 1]);
     }
 
-    assert_int_equal (NetworkStackVariableInit (), EFI_SUCCESS);
-    ExpectWritten (&Defaults, sizeof (Defaults));
+    assert_int_equal (Case->Init (), EFI_SUCCESS);
+    assert_int_equal (mVariable.Writes, 1);
+    assert_int_equal (mVariable.Attributes, SETUP_ATTR);
+    assert_int_equal (mVariable.Size, Case->Size);
+    assert_memory_equal (mVariable.Data, Defaults, Case->Size);
   }
 
-  UseVariable (NETWORK_STACK_VAR, &gEfiNetworkStackSetupGuid);
-  StorePattern (sizeof (NETWORK_STACK));
-  CopyMem (Before, mVariable.Data, sizeof (Before));
-  assert_int_equal (NetworkStackVariableInit (), EFI_SUCCESS);
+  // Exact size: kept as stored.
+  UseVariable (Case->Name, Case->Guid);
+  StorePattern (Case->Size);
+  CopyMem (Before, mVariable.Data, Case->Size);
+  assert_int_equal (Case->Init (), EFI_SUCCESS);
   assert_int_equal (mVariable.Writes, 0);
-  assert_memory_equal (mVariable.Data, Before, sizeof (Before));
+  assert_memory_equal (mVariable.Data, Before, Case->Size);
+
+  // Any other read error: returned, nothing written.
+  UseVariable (Case->Name, Case->Guid);
+  StorePattern (Case->Size);
+  mVariable.ReadStatus = EFI_DEVICE_ERROR;
+  assert_int_equal (Case->Init (), EFI_DEVICE_ERROR);
+  assert_int_equal (mVariable.Writes, 0);
 }
 
 STATIC VOID
-SystemTableSizes (
+PlatformSetupMatrix (
   VOID  **State
   )
 {
-  SYSTEM_TABLE  Defaults = { 1 };
+  // The short size is the retired 2025Q4 layout, which now gets defaults.
+  STATIC CONST SETUP_VARIABLE_CASE  Case = {
+    PLATFORM_SETUP_VAR, &gPlatformSetupVariableGuid, PlatformSetupVariableInit,
+    sizeof (PLATFORM_SETUP_DATA), sizeof (PLATFORM_SETUP_DATA) - 4
+  };
+  PLATFORM_SETUP_DATA               Defaults;
 
-  UseVariable (SYSTEM_TABLE_VAR, &gCixGlobalVariableGuid);
-  assert_int_equal (SystemTableVariableInit (), EFI_SUCCESS);
-  ExpectWritten (&Defaults, sizeof (Defaults));
+  ZeroMem (&Defaults, sizeof (Defaults));
+  ConstructSetupVariable (&Defaults);
+  CheckVariable (&Case, &Defaults);
+}
 
-  // Previously written back with the stored size from a one-byte stack buffer.
-  UseVariable (SYSTEM_TABLE_VAR, &gCixGlobalVariableGuid);
-  StorePattern (32);
-  assert_int_equal (SystemTableVariableInit (), EFI_SUCCESS);
-  ExpectWritten (&Defaults, sizeof (Defaults));
+STATIC VOID
+NetworkStackMatrix (
+  VOID  **State
+  )
+{
+  STATIC CONST SETUP_VARIABLE_CASE  Case = {
+    NETWORK_STACK_VAR, &gEfiNetworkStackSetupGuid, NetworkStackVariableInit,
+    sizeof (NETWORK_STACK), sizeof (NETWORK_STACK) - 2
+  };
+  STATIC CONST NETWORK_STACK        Defaults = { 1, 1, 1, 1, 1 };
 
-  UseVariable (SYSTEM_TABLE_VAR, &gCixGlobalVariableGuid);
-  StorePattern (sizeof (SYSTEM_TABLE));
-  assert_int_equal (SystemTableVariableInit (), EFI_SUCCESS);
-  assert_int_equal (mVariable.Writes, 0);
-  assert_int_equal (mVariable.Data[0], 0x80);
+  CheckVariable (&Case, &Defaults);
+}
+
+STATIC VOID
+SystemTableMatrix (
+  VOID  **State
+  )
+{
+  STATIC CONST SETUP_VARIABLE_CASE  Case = {
+    SYSTEM_TABLE_VAR, &gCixGlobalVariableGuid, SystemTableVariableInit,
+    sizeof (SYSTEM_TABLE), 0
+  };
+  STATIC CONST SYSTEM_TABLE         Defaults = { 1 };
+
+  CheckVariable (&Case, &Defaults);
+}
+
+STATIC VOID
+TpmBackendIsPinned (
+  VOID  **State
+  )
+{
+  STATIC CONST UINTN               Sizes[] = { sizeof (PLATFORM_SETUP_DATA) - 4, sizeof (PLATFORM_SETUP_DATA) };
+  STATIC CONFIG_PARAMS_DATA_BLOCK  Config;
+  PLATFORM_SETUP_DATA              Stored;
+  UINTN                            Index;
+
+  //
+  // Stored bytes are 0x80 | offset; every PCD builds as 1. A wrong-size
+  // variable is replaced by defaults; an exact-size one is kept and still
+  // feeds the other fields, but never the TPM backend.
+  //
+  for (Index = 0; Index < ARRAY_SIZE (Sizes); Index++) {
+    UseVariable (PLATFORM_SETUP_VAR, &gPlatformSetupVariableGuid);
+    StorePattern (Sizes[Index]);
+    assert_int_equal (PlatformSetupVariableInit (), EFI_SUCCESS);
+    CopyMem (&Stored, mVariable.Data, sizeof (Stored));
+    assert_int_equal (Stored.TPMDeviceSelect == 1, Sizes[Index] != sizeof (Stored));
+
+    ZeroMem (&Config, sizeof (Config));
+    UpdateConfigParams (&Config);
+    assert_int_equal (Config.Spi.TPMDeviceSelect, 1);
+    assert_int_equal (Config.Misc.SmmuEnable, Stored.SmmuEnable);
+  }
 }
 
 int
@@ -374,14 +311,10 @@ main (
   )
 {
   const struct CMUnitTest  Tests[] = {
-    cmocka_unit_test (SetupNotFoundCreatesDefaults),
-    cmocka_unit_test (SetupExactSizeIsKept),
-    cmocka_unit_test (SetupOversizedGetsDefaults),
-    cmocka_unit_test (SetupUnknownShortGetsDefaults),
-    cmocka_unit_test (Setup2025Q4IsMigrated),
-    cmocka_unit_test (SetupReadErrorIsNotOverwritten),
-    cmocka_unit_test (NetworkStackSizes),
-    cmocka_unit_test (SystemTableSizes),
+    cmocka_unit_test (PlatformSetupMatrix),
+    cmocka_unit_test (NetworkStackMatrix),
+    cmocka_unit_test (SystemTableMatrix),
+    cmocka_unit_test (TpmBackendIsPinned),
   };
 
   return cmocka_run_group_tests (Tests, NULL, NULL);
