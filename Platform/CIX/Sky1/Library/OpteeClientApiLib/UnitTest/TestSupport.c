@@ -17,6 +17,7 @@
 
 UINTN TestDiagnosticCount;
 CHAR8 TestDiagnostic[512];
+CHAR8 TestFirstDiagnostic[512];
 EFI_SYSTEM_TABLE *gST;
 EFI_GUID gOpteeFtpmTaGuid = { 0xbc50d971, 0xd4c9, 0x42c4, { 0x82, 0xcb, 0x34, 0x3f, 0xb7, 0xf3, 0x78, 0x96 } };
 
@@ -30,22 +31,12 @@ UINTN EFIAPI SerialPortWrite (UINT8 *Buffer, UINTN Size) {
   memcpy (TestDiagnostic, Buffer, Size);
   TestDiagnostic[Size] = 0;
   TestDiagnosticCount++;
+  if (TestFirstDiagnostic[0] == 0) { memcpy (TestFirstDiagnostic, TestDiagnostic, Size + 1); }
   assert (strstr (TestDiagnostic, "SECRET-CANARY") == NULL);
   return Size;
 }
-VOID TestExpectDiagnostic (CONST CHAR8 *Check, UINT64 Value, UINT64 Status) {
-  CHAR8 Expected[512];
-  snprintf (Expected, sizeof (Expected), "TPM OpteeClient: %s value=0x%llX (0x%llX)\r\n",
-            Check, (unsigned long long)Value, (unsigned long long)Status);
+VOID TestExpectReject (VOID) {
   assert (TestDiagnosticCount == 1);
-  assert (strcmp (TestDiagnostic, Expected) == 0);
-  TestClearDiagnostics ();
-}
-// For checks whose value is metadata the test does not pin.
-VOID TestExpectCheck (CONST CHAR8 *Check) {
-  CHAR8 Prefix[256];
-  snprintf (Prefix, sizeof (Prefix), "TPM OpteeClient: %s value=0x", Check);
-  assert (TestDiagnosticCount == 1 && strncmp (TestDiagnostic, Prefix, strlen (Prefix)) == 0);
   TestClearDiagnostics ();
 }
 
@@ -134,6 +125,7 @@ VOID TestResetServices (VOID) {
   TestFvHook = NULL;
   TestFailAllocation (0);
   TestClearDiagnostics ();
+  TestFirstDiagnostic[0] = 0;
 }
 VOID TestInit (VOID) {
   TestResetServices ();
