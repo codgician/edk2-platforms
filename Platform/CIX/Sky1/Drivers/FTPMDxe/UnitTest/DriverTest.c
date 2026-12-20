@@ -348,7 +348,7 @@ InstallAndCloseFailureRetainsResident (
 }
 
 STATIC void
-InstallFailureCapStops (
+InstallFailureCapRevokes (
   void  **State
   )
 {
@@ -360,11 +360,232 @@ InstallFailureCapStops (
     TestCapMalformedFrame  = (Case == 1);
     TestCapResult          = (Case >= 2) ? EFI_DEVICE_ERROR : EFI_SUCCESS;
     TestCapFailPcr         = (Case >= 2) ? Case - 2 : 0;
-    TestCapStoppedEntry ();
-    assert_true (TestHalted);
+    assert_int_equal (TestStart (), EFI_SUCCESS);
+    assert_false (TestHalted);
+    assert_null (TestProtocol);
     assert_int_equal (TestCapExtends, (Case >= 2) ? Case - 1 : 0);
-    assert_int_equal (SerialLines (), 2);
+    // A discovery transport error already made the session unusable; the
+    // TA revocation is still sent on the open session.
+    assert_int_equal (TestTaRevokes, 1);
+    assert_false (TestPrivateReady ());
+    assert_non_null (strstr (TestSerial, "TPM FTPMDxe: TPM revoked for this boot (PCR cap unproven after protocol installation failed), "
+                                         "TA revoke 0x0/4, session held ("));
+    assert_int_equal (SerialLines (), 4);
+    assert_non_null (strstr (TestStatusVariable, " start=unpublished warned=0 probe=0x0/4/0x0 probe-data=- held=1 "
+                                                 "revoked=\"PCR cap unproven after protocol installation failed\" ta-revoke=0x0/4\r\n"));
+    TestExitBootServices ();
+    assert_int_equal (TestCheckedCloses, 0);
+    assert_true (TestSessionStillOpen ());
+    assert_int_equal (TestCapExtends, (Case >= 2) ? Case - 1 : 0);
   }
+}
+
+/** A revoked, published session refuses every command and is held at EBS. **/
+STATIC VOID
+AssertRevokedAndHeld (
+  CONST CHAR8  *Fields
+  )
+{
+  TPML_PCR_SELECTION  Pcrs;
+  CHAR8               Expected[256];
+  UINT32              Size = 32;
+  UINTN               Invocations = TestInvocations;
+  UINTN               Revokes = TestTaRevokes;
+
+  assert_false (TestHalted);
+  assert_false (TestProtocol->GetFTPMStatus (TestProtocol));
+  assert_false (TestPrivateReady ());
+  TestHeader (mCommand, TPM_ST_NO_SESSIONS, 10);
+  assert_int_equal (Submit (&Size), EFI_NOT_READY);
+  assert_int_equal (Tpm2GetCapabilityPcrs (&Pcrs), EFI_NOT_READY);
+  assert_int_equal (TestInvocations, Invocations);
+  // One-way: a second request keeps the first reason and calls nothing.
+  assert_int_equal (TestProtocol->Revoke (TestProtocol, "second reason", EFI_ABORTED), EFI_SUCCESS);
+  assert_int_equal (TestTaRevokes, Revokes);
+  assert_null (strstr (TestSerial, "second reason"));
+
+  TestReadyToBoot ();
+  TestExitBootServices ();
+  assert_false (TestHalted);
+  assert_int_equal (TestCheckedCloses, 0);
+  assert_true (TestSessionStillOpen () == (strstr (Fields, "held=1") != NULL));
+  assert_non_null (strstr (TestAcpiStatusText (), "FTPM stage=ebs-held "));
+  snprintf (Expected, sizeof (Expected), " %s\n", Fields);
+  assert_non_null (strstr (TestAcpiStatusText (), Expected));
+  TestExitBootServices ();
+  assert_int_equal (TestCheckedCloses, 0);
+}
+
+STATIC void
+RevokeTaAcknowledges (
+  void  **State
+  )
+{
+  FTPM_START_FAILURE  Failure;
+  UINT32              Size = 32;
+
+  // Tcg2Dxe could not prove its PCR cap on a healthy, published session.
+  assert_int_equal (Submit (&Size), EFI_SUCCESS);
+  assert_int_equal (TestProtocol->Revoke (TestProtocol, "PCR cap failed, protection unproven", EFI_DEVICE_ERROR), EFI_SUCCESS);
+  assert_int_equal (TestTaRevokes, 1);
+  assert_string_equal (
+                       TestSerial,
+                       "TPM FTPMDxe: TPM revoked for this boot (PCR cap failed, protection unproven), TA revoke 0x0/4, "
+                       "session held (Device Error)\r\n"
+                       );
+  assert_int_equal (TestConsoleWrites, 1);
+  assert_string_equal (
+                       TestStatusVariable,
+                       "client=Success open=0x0/4 session=open commands=1 failures=0 last-failure=0x0/0 "
+                       "open-attempts=1 opens=0x0/4 start=ok warned=0 probe=0x0/4/0x0 probe-data=- held=1 "
+                       "revoked=\"PCR cap failed, protection unproven\" ta-revoke=0x0/4\r\n"
+                       );
+
+  // The boot manager warns with the reason; the start itself succeeded.
+  memset (&Failure, 0xA5, sizeof (Failure));
+  assert_int_equal (TestProtocol->ReportStartFailure (TestProtocol, &Failure), EFI_SUCCESS);
+  assert_int_equal (Failure.ClientStatus, EFI_SUCCESS);
+  assert_int_equal (Failure.OpenResult, TEEC_SUCCESS);
+  assert_string_equal (Failure.RevokeReason, "PCR cap failed, protection unproven");
+  assert_non_null (strstr (TestStatusVariable, " start=ok warned=1 "));
+  AssertRevokedAndHeld ("held=1 revoked=\"PCR cap failed, protection unproven\" ta-revoke=0x0/4");
+  assert_string_equal (
+                       TestAcpiStatusText (),
+                       "FTPM stage=ebs-held client=Success open=0x0/4 commands=1 failures=0 first-failure=0x0/0 "
+                       "closes=0 close=0x0 client-broken=0 broken-call=0 broken-rpcs=0 "
+                       "rejects=0 first-reject=\"-\" value=0x0 status=0x0 "
+                       "open-attempts=1 opens=0x0/4 start=ok warned=1 probe=0x0/4/0x0 probe-data=- held=1 "
+                       "revoked=\"PCR cap failed, protection unproven\" ta-revoke=0x0/4\n"
+                       );
+  assert_int_equal (((CONST EFI_ACPI_DESCRIPTION_HEADER *)TestAcpiStatusText () - 1)->Revision, 4);
+}
+
+STATIC void
+RevokeTaRefuses (
+  void  **State
+  )
+{
+  // The TA call fails: the transport still refuses and the session is held.
+  TestTaRevokeResult = TEEC_ERROR_GENERIC;
+  assert_int_equal (TestProtocol->Revoke (TestProtocol, "PCR cap failed, protection unproven", EFI_DEVICE_ERROR), EFI_SUCCESS);
+  assert_int_equal (TestTaRevokes, 1);
+  AssertRevokedAndHeld ("held=1 revoked=\"PCR cap failed, protection unproven\" ta-revoke=0xFFFF0000/4");
+}
+
+STATIC void
+RevokeTaDead (
+  void  **State
+  )
+{
+  UINT32  Size = 32;
+
+  // The instance died mid-boot: its commands fail, then the revocation does.
+  TestInvokeResult = TEEC_ERROR_TARGET_DEAD;
+  assert_int_equal (Submit (&Size), EFI_DEVICE_ERROR);
+  assert_false (TestProtocol->GetFTPMStatus (TestProtocol));
+  TestTaRevokeResult = TEEC_ERROR_TARGET_DEAD;
+  TestTaRevokeOrigin = TEEC_ORIGIN_TEE;
+  assert_int_equal (TestProtocol->Revoke (TestProtocol, "PCR bank discovery failed, protection unproven", EFI_NOT_READY), EFI_SUCCESS);
+  assert_int_equal (TestTaRevokes, 1);
+  AssertRevokedAndHeld ("held=1 revoked=\"PCR bank discovery failed, protection unproven\" ta-revoke=0xFFFF3024/3 ta=dead");
+}
+
+STATIC void
+RevokeAfterTransportError (
+  void  **State
+  )
+{
+  UINT32  Size = 32;
+
+  // A broken transport (no TA reply) already refuses; the TA is still told.
+  TestInvokeResult = TEEC_ERROR_COMMUNICATION;
+  assert_int_equal (Submit (&Size), EFI_DEVICE_ERROR);
+  TestInvokeResult   = TEEC_SUCCESS;
+  TestTaRevokeResult = TEEC_ERROR_COMMUNICATION;
+  TestTaRevokeOrigin = TEEC_ORIGIN_COMMS;
+  assert_int_equal (TestProtocol->Revoke (TestProtocol, "PCR cap failed, protection unproven", EFI_NOT_READY), EFI_SUCCESS);
+  assert_int_equal (TestTaRevokes, 1);
+  AssertRevokedAndHeld ("held=1 revoked=\"PCR cap failed, protection unproven\" ta-revoke=0xFFFF000E/2");
+}
+
+STATIC void
+RevokeWithoutSession (
+  void  **State
+  )
+{
+  // No TA session (open or client failure): nothing to call or hold.
+  for (UINTN Case = 0; Case < 2; Case++) {
+    TestReset ();
+    if (Case == 0) {
+      TestOpenResult = TEEC_ERROR_ITEM_NOT_FOUND;
+    } else {
+      TestClientResult = EFI_UNSUPPORTED;
+    }
+
+    assert_int_equal (TestStart (), EFI_SUCCESS);
+    assert_int_equal (TestProtocol->Revoke (TestProtocol, "PCR cap failed, protection unproven", EFI_DEVICE_ERROR), EFI_SUCCESS);
+    assert_int_equal (TestTaRevokes, 0);
+    assert_non_null (strstr (TestSerial, "TPM revoked for this boot (PCR cap failed, protection unproven), no TA session (Device Error)\r\n"));
+    AssertRevokedAndHeld ("held=0 revoked=\"PCR cap failed, protection unproven\" ta-revoke=-");
+  }
+}
+
+STATIC void
+RevokeDuringCommand (
+  void  **State
+  )
+{
+  UINT32  Size = 32;
+
+  // Never re-enter the OP-TEE client: the TA call is skipped, the rest holds.
+  TestRevokeDuringCommand = TRUE;
+  assert_int_equal (Submit (&Size), EFI_SUCCESS);
+  TestRevokeDuringCommand = FALSE;
+  assert_int_equal (TestTaRevokes, 0);
+  AssertRevokedAndHeld ("held=1 revoked=\"nested revocation\" ta-revoke=0xFFFF000D/1");
+}
+
+STATIC void
+RevokeAtExitBootServices (
+  void  **State
+  )
+{
+  UINTN  Writes;
+  UINTN  Console;
+
+  // Tcg2Dxe's final measurements fail their cap inside ExitBootServices:
+  // serial and OEMF only, then the session is held.
+  TestReadyToBoot ();
+  Writes  = TestVariableWrites;
+  Console = TestConsoleWrites;
+  TestBeforeExitBootServices ();
+  TestAtEbs = TRUE;
+  assert_int_equal (TestProtocol->Revoke (TestProtocol, "PCR cap failed, protection unproven", EFI_DEVICE_ERROR), EFI_SUCCESS);
+  assert_int_equal (TestTaRevokes, 1);
+  assert_int_equal (TestVariableWrites, Writes);
+  assert_int_equal (TestConsoleWrites, Console);
+  assert_non_null (strstr (TestAcpiStatusText (), " held=1 revoked=\"PCR cap failed, protection unproven\" ta-revoke=0x0/4\n"));
+  TestExitBootServices ();
+  assert_int_equal (TestCheckedCloses, 0);
+  assert_true (TestSessionStillOpen ());
+  assert_non_null (strstr (TestAcpiStatusText (), "FTPM stage=ebs-held "));
+}
+
+STATIC void
+RevokeLongReason (
+  void  **State
+  )
+{
+  CHAR8  Reason[200];
+
+  // Every field still fits both records.
+  memset (Reason, 'r', sizeof (Reason) - 1);
+  Reason[sizeof (Reason) - 1] = 0;
+  TestTaRevokeResult = TEEC_ERROR_TARGET_DEAD;
+  TestReadyToBoot ();
+  assert_int_equal (TestProtocol->Revoke (TestProtocol, Reason, EFI_DEVICE_ERROR), EFI_SUCCESS);
+  assert_non_null (strstr (TestStatusVariable, "\" ta-revoke=0xFFFF3024/4 ta=dead\r\n"));
+  assert_non_null (strstr (TestAcpiStatusText (), "\" ta-revoke=0xFFFF3024/4 ta=dead\n"));
 }
 
 STATIC void
@@ -529,10 +750,10 @@ AcpiStatusHealthy (
                        "FTPM stage=ebs-close client=Success open=0x0/4 commands=1 failures=0 first-failure=0x0/0 "
                        "closes=1 close=0x0 client-broken=0 broken-call=0 broken-rpcs=0 "
                        "rejects=0 first-reject=\"-\" value=0x0 status=0x0 "
-                       "open-attempts=1 opens=0x0/4 start=ok warned=0 probe=0x0/4/0x0 probe-data=- held=0\n"
+                       "open-attempts=1 opens=0x0/4 start=ok warned=0 probe=0x0/4/0x0 probe-data=- held=0 revoked=- ta-revoke=-\n"
                        );
   // The appended fields are announced by the table revision.
-  assert_int_equal (((CONST EFI_ACPI_DESCRIPTION_HEADER *)TestAcpiStatusText () - 1)->Revision, 3);
+  assert_int_equal (((CONST EFI_ACPI_DESCRIPTION_HEADER *)TestAcpiStatusText () - 1)->Revision, 4);
 }
 
 STATIC void
@@ -577,7 +798,7 @@ AcpiStatusFailures (
                        "FTPM stage=ebs-close client=Success open=0x0/4 commands=2 failures=2 first-failure=0xFFFF0000/4 "
                        "closes=1 close=0xFFFF000D client-broken=1 broken-call=37 broken-rpcs=1024 "
                        "rejects=1 first-reject=\"RPC loop bound\" value=0x400 status=0xFFFF000E "
-                       "open-attempts=1 opens=0x0/4 start=ok warned=0 probe=0x0/4/0x0 probe-data=- held=0\n"
+                       "open-attempts=1 opens=0x0/4 start=ok warned=0 probe=0x0/4/0x0 probe-data=- held=0 revoked=- ta-revoke=-\n"
                        );
   assert_int_equal (TestVariableWrites, Writes);
   assert_int_equal (TestConsoleWrites, 0);
@@ -657,7 +878,7 @@ OpenRetrySucceeds (
   assert_non_null (
                    strstr (
                            TestAcpiStatusText (),
-                           " open-attempts=2 opens=0xFFFF3024/3,0x0/4 start=ok warned=0 probe=0x0/4/0x0 probe-data=- held=0\n"
+                           " open-attempts=2 opens=0xFFFF3024/3,0x0/4 start=ok warned=0 probe=0x0/4/0x0 probe-data=- held=0 revoked=- ta-revoke=-\n"
                            )
                    );
   TestExitBootServices ();
@@ -709,7 +930,7 @@ OpenRetryExhausted (
                        TestStatusVariable,
                        "client=Success open=0xFFFF3024/3 session=closed commands=0 failures=0 last-failure=0x0/0 "
                        "open-attempts=3 opens=0xFFFF3024/3,0xFFFF3024/3,0xFFFF3024/3 start=failed warned=1 "
-                       "probe=- probe-data=- held=0\r\n"
+                       "probe=- probe-data=- held=0 revoked=- ta-revoke=-\r\n"
                        );
   Writes = TestVariableWrites;
   assert_int_equal (TestProtocol->ReportStartFailure (TestProtocol, &Failure), EFI_SUCCESS);
@@ -721,7 +942,7 @@ OpenRetryExhausted (
                    strstr (
                            TestAcpiStatusText (),
                            " open-attempts=3 opens=0xFFFF3024/3,0xFFFF3024/3,0xFFFF3024/3 start=failed warned=1 "
-                           "probe=- probe-data=- held=0\n"
+                           "probe=- probe-data=- held=0 revoked=- ta-revoke=-\n"
                            )
                    );
   TestExitBootServices ();
@@ -793,7 +1014,7 @@ StartStates (
   assert_int_equal (Failure.OpenAttempts, 0);
   TestReadyToBoot ();
   assert_non_null (strstr (TestAcpiStatusText (), "client=Unsupported "));
-  assert_non_null (strstr (TestAcpiStatusText (), " open-attempts=0 opens=- start=failed warned=1 probe=- probe-data=- held=0\n"));
+  assert_non_null (strstr (TestAcpiStatusText (), " open-attempts=0 opens=- start=failed warned=1 probe=- probe-data=- held=0 revoked=- ta-revoke=-\n"));
 
   // A live session whose protocol could not be published was capped, not failed.
   TestReset ();
@@ -804,7 +1025,7 @@ StartStates (
   assert_non_null (
                    strstr (
                            TestAcpiStatusText (),
-                           " open-attempts=1 opens=0x0/4 start=unpublished warned=0 probe=0x0/4/0x0 probe-data=- held=0\n"
+                           " open-attempts=1 opens=0x0/4 start=unpublished warned=0 probe=0x0/4/0x0 probe-data=- held=0 revoked=- ta-revoke=-\n"
                            )
                    );
   assert_non_null (strstr (TestStatusVariable, " start=unpublished warned=0"));
@@ -823,6 +1044,7 @@ AssertProbeFailedAndHeld (
 
   assert_false (TestHalted);
   assert_int_equal (TestProbes, 1);
+  assert_int_equal (TestTaRevokes, 1);
   assert_non_null (TestProtocol);
   assert_false (TestProtocol->GetFTPMStatus (TestProtocol));
   assert_false (TestPrivateReady ());
@@ -839,9 +1061,10 @@ AssertProbeFailedAndHeld (
   assert_int_equal (Failure.OpenResult, (Result != TEEC_SUCCESS) ? Result : Code);
   assert_int_equal (Failure.OpenOrigin, TEEC_ORIGIN_TRUSTED_APP);
   assert_int_equal (Failure.OpenAttempts, 1);
+  assert_string_equal (Failure.RevokeReason, "self-test query failed");
   assert_non_null (strstr (TestStatusVariable, "session=open commands=0 failures=0 "));
   assert_non_null (strstr (TestStatusVariable, " start=probe-failed warned=1 probe="));
-  assert_non_null (strstr (TestStatusVariable, " held=1\r\n"));
+  assert_non_null (strstr (TestStatusVariable, " held=1 revoked=\"self-test query failed\" ta-revoke=0x0/4\r\n"));
 
   // The OS must find the single-session TA busy: no close, now or on a retried EBS.
   TestReadyToBoot ();
@@ -851,7 +1074,7 @@ AssertProbeFailedAndHeld (
   assert_true (TestSessionStillOpen ());
   assert_non_null (strstr (TestAcpiStatusText (), "FTPM stage=ebs-held "));
   assert_non_null (strstr (TestAcpiStatusText (), " start=probe-failed warned=1 probe="));
-  assert_non_null (strstr (TestAcpiStatusText (), " held=1\n"));
+  assert_non_null (strstr (TestAcpiStatusText (), " held=1 revoked=\"self-test query failed\" ta-revoke=0x0/4\n"));
   TestExitBootServices ();
   assert_int_equal (TestCheckedCloses, 0);
 }
@@ -869,15 +1092,16 @@ ProbeUpstreamContract (
   assert_string_equal (
                        TestSerial,
                        "TPM FTPMDxe: self-test query failed, origin 4, TPM code 0x0, TPM skipped, session held (0xFFFF0005)\r\n"
+                       "TPM FTPMDxe: TPM revoked for this boot (self-test query failed), TA revoke 0x0/4, session held (Device Error)\r\n"
                        );
-  assert_int_equal (TestConsoleWrites, 1);
+  assert_int_equal (TestConsoleWrites, 2);
   AssertProbeFailedAndHeld (TEEC_ERROR_BAD_FORMAT, 0);
   assert_string_equal (
                        TestAcpiStatusText (),
                        "FTPM stage=ebs-held client=Success open=0x0/4 commands=0 failures=0 first-failure=0x0/0 "
                        "closes=0 close=0x0 client-broken=0 broken-call=0 broken-rpcs=0 "
                        "rejects=0 first-reject=\"-\" value=0x0 status=0x0 "
-                       "open-attempts=1 opens=0x0/4 start=probe-failed warned=1 probe=0xFFFF0005/4/0x0 probe-data=- held=1\n"
+                       "open-attempts=1 opens=0x0/4 start=probe-failed warned=1 probe=0xFFFF0005/4/0x0 probe-data=- held=1 revoked=\"self-test query failed\" ta-revoke=0x0/4\n"
                        );
 
   // Unpublished as well: a TPM that never answered is not capped, and nothing stops.
@@ -971,10 +1195,11 @@ ProbeFailureMode (
   assert_string_equal (
                        TestSerial,
                        "TPM FTPMDxe: self-test query failed, origin 4, TPM code 0x101, TPM skipped, session held (0x00000000)\r\n"
+                       "TPM FTPMDxe: TPM revoked for this boot (self-test query failed), TA revoke 0x0/4, session held (Device Error)\r\n"
                        );
-  assert_non_null (strstr (TestStatusVariable, " start=probe-failed warned=0 probe=0x0/4/0x101 probe-data=0000002A0000013400000003 held=1\r\n"));
+  assert_non_null (strstr (TestStatusVariable, " start=probe-failed warned=0 probe=0x0/4/0x101 probe-data=0000002A0000013400000003 held=1 revoked=\"self-test query failed\" ta-revoke=0x0/4\r\n"));
   AssertProbeFailedAndHeld (TEEC_SUCCESS, TPM_RC_FAILURE);
-  assert_non_null (strstr (TestAcpiStatusText (), " probe=0x0/4/0x101 probe-data=0000002A0000013400000003 held=1\n"));
+  assert_non_null (strstr (TestAcpiStatusText (), " probe=0x0/4/0x101 probe-data=0000002A0000013400000003 held=1 revoked=\"self-test query failed\" ta-revoke=0x0/4\n"));
 
   // Only the leading bytes are kept.
   TestReset ();
@@ -982,7 +1207,7 @@ ProbeFailureMode (
   memcpy (TestProbeData, FailData, sizeof (FailData));
   TestProbeDataSize = sizeof (FailData);
   assert_int_equal (TestStart (), EFI_SUCCESS);
-  assert_non_null (strstr (TestStatusVariable, " probe-data=0000002A0000013400000003 held=1\r\n"));
+  assert_non_null (strstr (TestStatusVariable, " probe-data=0000002A0000013400000003 held=1 revoked=\"self-test query failed\" ta-revoke=0x0/4\r\n"));
   AssertProbeFailedAndHeld (TEEC_SUCCESS, TPM_RC_FAILURE);
 }
 
@@ -1066,7 +1291,7 @@ ProbeVendorContract (
   assert_string_equal (
                        TestStatusVariable,
                        "client=Success open=0x0/4 session=open commands=0 failures=0 last-failure=0x0/0 "
-                       "open-attempts=1 opens=0x0/4 start=ok warned=0 probe=0x0/4/0x0 probe-data=- held=0\r\n"
+                       "open-attempts=1 opens=0x0/4 start=ok warned=0 probe=0x0/4/0x0 probe-data=- held=0 revoked=- ta-revoke=-\r\n"
                        );
   TestHeader (mCommand, TPM_ST_NO_SESSIONS, 10);
   assert_int_equal (Submit (&Size), EFI_SUCCESS);
@@ -1101,7 +1326,15 @@ main (
     cmocka_unit_test_setup (CloseFailureReturns,          Before),
     cmocka_unit_test_setup (InstallFailureCleanup,        Before),
     cmocka_unit_test_setup (InstallAndCloseFailureRetainsResident, Before),
-    cmocka_unit_test_setup (InstallFailureCapStops,       Before),
+    cmocka_unit_test_setup (InstallFailureCapRevokes,     Before),
+    cmocka_unit_test_setup (RevokeTaAcknowledges,         Before),
+    cmocka_unit_test_setup (RevokeTaRefuses,              Before),
+    cmocka_unit_test_setup (RevokeTaDead,                 Before),
+    cmocka_unit_test_setup (RevokeAfterTransportError,    Before),
+    cmocka_unit_test (RevokeWithoutSession),
+    cmocka_unit_test_setup (RevokeDuringCommand,          Before),
+    cmocka_unit_test_setup (RevokeAtExitBootServices,     Before),
+    cmocka_unit_test_setup (RevokeLongReason,             Before),
     cmocka_unit_test_setup (InstallFailureAbsentTaSkipsCap, Before),
     cmocka_unit_test_setup (OpenFailure,                  Before),
     cmocka_unit_test_setup (EventRegistrationFailure,     Before),

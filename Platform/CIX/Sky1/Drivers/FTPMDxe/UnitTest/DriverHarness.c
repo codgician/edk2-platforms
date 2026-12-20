@@ -26,7 +26,7 @@ EFI_STATUS                   TestAcpiLocateResult;
 EFI_STATUS                   TestAcpiInstallResult;
 BOOLEAN                      TestAcpiCopyHidden;
 UINTN                        TestAcpiUninstalls;
-CHAR8                        TestStatusVariable[320];
+CHAR8                        TestStatusVariable[512];
 BOOLEAN                      TestSizeAtCapacity;
 TEEC_Result                  TestProbeInvokeResult;
 UINT32                       TestProbeResponseCode;
@@ -35,6 +35,10 @@ UINT8                        TestProbeData[16];
 UINT16                       TestProbeDataSize;
 UINT16                       TestProbeDataSizeSkew;
 UINTN                        TestProbes;
+TEEC_Result                  TestTaRevokeResult;
+UINT32                       TestTaRevokeOrigin;
+UINTN                        TestTaRevokes;
+BOOLEAN                      TestRevokeDuringCommand;
 STATIC EFI_SYSTEM_TABLE      mSystemTable;
 EFI_SYSTEM_TABLE             *gST = &mSystemTable;
 STATIC EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL mConOut;
@@ -49,8 +53,6 @@ EFI_STATUS                   TestCapResult;
 TEEC_Result                  TestCapDiscoveryResult;
 BOOLEAN                      TestCapMalformedFrame;
 UINTN                        TestCapFailPcr;
-STATIC jmp_buf               mCapTerminal;
-STATIC BOOLEAN               mExpectCapTerminal;
 STATIC EFI_BOOT_SERVICES     mBootServices;
 STATIC EFI_RUNTIME_SERVICES  mRuntimeServices;
 EFI_BOOT_SERVICES            *gBS = &mBootServices;
@@ -479,6 +481,15 @@ TEEC_InvokeCommand (
   uint32_t        *Origin
   )
 {
+  if (Command == FTPM_TA_REVOKE) {
+    // Never nested in a command; no parameters, no shared memory.
+    TestRequire (Session->session_id == 7 && !mCommandBusy);
+    TestRequire (Operation->paramTypes == TEEC_PARAM_TYPES (TEEC_NONE, TEEC_NONE, TEEC_NONE, TEEC_NONE));
+    TestTaRevokes++;
+    *Origin = TestTaRevokeOrigin;
+    return TestTaRevokeResult;
+  }
+
   TestRequire (Session->session_id == 7 && Command == 0);
   TestRequire (
                Operation->paramTypes == TEEC_PARAM_TYPES (
@@ -553,6 +564,11 @@ TEEC_InvokeCommand (
     return TEEC_SUCCESS;
   }
 
+  if (TestRevokeDuringCommand) {
+    // A higher-TPL notification revokes while this command runs.
+    TestRequire (mFtpmProtocol.Revoke (&mFtpmProtocol, "nested revocation", EFI_DEVICE_ERROR) == EFI_SUCCESS);
+  }
+
   memcpy (
           TestSavedResponse,
           TestResponse,
@@ -568,25 +584,12 @@ TEEC_InvokeCommand (
 }
 
 
-VOID
-TestCapStoppedEntry (VOID)
-{
-  mExpectCapTerminal = TRUE;
-  if (setjmp (mCapTerminal) == 0) {
-    TestStart ();
-  }
-  mExpectCapTerminal = FALSE;
-}
-
 VOID EFIAPI
 CpuDeadLoop (
   VOID
   )
 {
   TestHalted = TRUE;
-  if (mExpectCapTerminal) {
-    longjmp (mCapTerminal, 1);
-  }
   abort ();
 }
 
@@ -705,6 +708,16 @@ TestReset (
   TestProbeDataSizeSkew        = 0;
   TestProbes                   = 0;
   memset (TestProbeData, 0, sizeof (TestProbeData));
+  mRevoked                     = FALSE;
+  memset (mRevokeReason, 0, sizeof (mRevokeReason));
+  mTaRevokeSent                = FALSE;
+  mTaRevokeResult              = 0;
+  mTaRevokeOrigin              = 0;
+  mBootServicesExiting         = FALSE;
+  TestTaRevokeResult           = TEEC_SUCCESS;
+  TestTaRevokeOrigin           = TEEC_ORIGIN_TRUSTED_APP;
+  TestTaRevokes                = 0;
+  TestRevokeDuringCommand      = FALSE;
   TestOpenScriptLength         = 0;
   TestOpenCalls                = 0;
   TestStallCalls               = 0;
@@ -733,7 +746,6 @@ TestReset (
   TestCapDiscoveryResult = TEEC_SUCCESS;
   TestCapMalformedFrame = FALSE;
   TestCapFailPcr = 0;
-  mExpectCapTerminal = FALSE;
   mConOut.OutputString = MockOutputString;
   mSystemTable.ConOut = &mConOut;
 }

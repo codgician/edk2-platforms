@@ -57,7 +57,7 @@ extern EFI_STATUS          TestAcpiLocateResult;
 extern EFI_STATUS          TestAcpiInstallResult;
 extern BOOLEAN             TestAcpiCopyHidden;
 extern UINTN               TestAcpiUninstalls;
-extern CHAR8               TestStatusVariable[320];
+extern CHAR8               TestStatusVariable[512];
 extern TEEC_Result         TestOpenScript[TEST_OPEN_SCRIPT_MAX];
 extern UINT32              TestOpenScriptOrigin[TEST_OPEN_SCRIPT_MAX];
 extern UINTN               TestOpenScriptLength;
@@ -76,6 +76,14 @@ extern UINT8               TestProbeData[16];
 extern UINT16              TestProbeDataSize;
 extern UINT16              TestProbeDataSizeSkew;
 extern UINTN               TestProbes;
+//
+// The TA's answer to TA_FTPM_REVOKE, and a revocation requested from a
+// notification that interrupts a TPM command.
+//
+extern TEEC_Result         TestTaRevokeResult;
+extern UINT32              TestTaRevokeOrigin;
+extern UINTN               TestTaRevokes;
+extern BOOLEAN             TestRevokeDuringCommand;
 
 /** The installed OEMF text after OS-side checks, or NULL if absent. **/
 CONST CHAR8 *
@@ -85,11 +93,6 @@ TestAcpiStatusText (
 
 BOOLEAN
 TestPrivateReady (
-  VOID
-  );
-
-VOID
-TestCapStoppedEntry (
   VOID
   );
 

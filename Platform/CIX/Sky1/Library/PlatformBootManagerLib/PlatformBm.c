@@ -41,6 +41,7 @@
 #include <Library/Tpm2CommandLib.h>
 #include <Library/Tpm2DeviceLib.h>
 #include <Library/TpmPlatformHierarchyLib.h>
+#include <Library/Tpm2RevokeLib.h>
 #include <Library/PrintLib.h>
 #include <Library/SerialPortLib.h>
 #include <Protocol/FTPMInitProtocol.h>
@@ -913,8 +914,9 @@ PlatformTeeOriginName (
 
 /**
   Tell every local console that the configured firmware TPM is not measuring
-  this boot, with the start-up error FTPMDxe recorded, then pause so that it
-  can be read. FTPMDxe records in FtpmStatus and OEMF that the user was warned.
+  this boot, with the start-up error and the revocation FTPMDxe recorded,
+  then pause so that it can be read. FTPMDxe records in FtpmStatus and OEMF
+  that the user was warned.
 **/
 STATIC
 VOID
@@ -925,8 +927,10 @@ PlatformTpmWarnFailed (
   FTPM_INIT_PROTOCOL  *Ftpm;
   FTPM_START_FAILURE  Failure;
   EFI_STATUS          Status;
+  EFI_STATUS          ReportStatus;
   INT32               Attribute;
   BOOLEAN             Colored;
+  BOOLEAN             Started;
 
   Attribute = 0;
   Colored   = (gST->ConOut->Mode != NULL);
@@ -935,15 +939,22 @@ PlatformTpmWarnFailed (
     gST->ConOut->SetAttribute (gST->ConOut, EFI_TEXT_ATTR (EFI_LIGHTRED, EFI_BLACK));
   }
 
-  PlatformTpmWarning ("\r\n*** WARNING: the firmware TPM failed to start. ***\r\n");
+  ZeroMem (&Failure, sizeof (Failure));
   Status = gBS->LocateProtocol (&gCixFtpmInitProtocolGuid, NULL, (VOID **)&Ftpm);
+  ReportStatus = EFI_ERROR (Status) ? Status : Ftpm->ReportStartFailure (Ftpm, &Failure);
+  // A session that started and was revoked later did not fail to start.
+  Started = !EFI_ERROR (ReportStatus) && !EFI_ERROR (Failure.ClientStatus) && (Failure.OpenResult == TEEC_SUCCESS);
+  PlatformTpmWarning (
+    Started ? "\r\n*** WARNING: the firmware TPM failed. ***\r\n" :
+    "\r\n*** WARNING: the firmware TPM failed to start. ***\r\n"
+    );
   if (EFI_ERROR (Status)) {
     PlatformTpmWarning ("    The fTPM driver published no status (%r).\r\n", Status);
-  } else if (EFI_ERROR (Ftpm->ReportStartFailure (Ftpm, &Failure))) {
+  } else if (EFI_ERROR (ReportStatus)) {
     PlatformTpmWarning ("    The fTPM started, but the TCG2 measurement service is unavailable.\r\n");
   } else if (EFI_ERROR (Failure.ClientStatus)) {
     PlatformTpmWarning ("    The OP-TEE client did not start: %r.\r\n", Failure.ClientStatus);
-  } else {
+  } else if (!Started) {
     PlatformTpmWarning (
       "    Error 0x%08x from the %a (origin %u) after %u open attempt(s).\r\n",
       Failure.OpenResult,
@@ -951,6 +962,10 @@ PlatformTpmWarnFailed (
       Failure.OpenOrigin,
       Failure.OpenAttempts
       );
+  }
+
+  if (!EFI_ERROR (ReportStatus) && (Failure.RevokeReason != NULL)) {
+    PlatformTpmWarning ("    The TPM is revoked for this boot: %a.\r\n", Failure.RevokeReason);
   }
 
   PlatformTpmWarning ("    This boot is NOT measured: PCRs and the TPM event log do not describe it.\r\n");
@@ -962,24 +977,40 @@ PlatformTpmWarnFailed (
   gBS->Stall (PLATFORM_TPM_WARNING_STALL_US);
 }
 
-/** Cap PCRs 0-7, or stop rather than release control with unproven PCR state. **/
+/**
+  Cap PCRs 0-7. If the cap is unproven, revoke the TPM for this boot rather
+  than release control with unproven PCR state; stop only if the platform
+  cannot revoke it.
+
+  @retval TRUE   The TPM was revoked; the caller must warn.
+  @retval FALSE  PCRs 0-7 are capped.
+**/
 STATIC
-VOID
-PlatformTpmCapOrStop (
+BOOLEAN
+PlatformTpmCapOrRevoke (
   VOID
   )
 {
   EFI_STATUS  Status;
+  EFI_STATUS  RevokeStatus;
 
   Status = PlatformTpmCapPcrs ();
-  if (EFI_ERROR (Status)) {
-    PlatformTpmStatus ("PCR cap failed, boot stopped", Status);
+  if (!EFI_ERROR (Status)) {
+    PlatformTpmStatus ("PCRs 0-7 capped, continuing", EFI_SUCCESS);
+    return FALSE;
+  }
+
+  PlatformTpmStatus ("PCR cap failed", Status);
+  RevokeStatus = Tpm2RevokeForBoot ("boot manager PCR cap failed", Status);
+  if (EFI_ERROR (RevokeStatus)) {
+    PlatformTpmStatus ("TPM revocation failed, boot stopped", RevokeStatus);
     for (;;) {
       CpuDeadLoop ();
     }
   }
 
-  PlatformTpmStatus ("PCRs 0-7 capped, continuing", EFI_SUCCESS);
+  PlatformTpmStatus ("TPM revoked for this boot, continuing", Status);
+  return TRUE;
 }
 
 /**
@@ -1071,7 +1102,7 @@ PlatformTpmUnavailable (
   if (Tcg2Missing && !EFI_ERROR (Status)) {
     // A live transport is a detected TPM: cap it like any other.
     PlatformTpmStatus ("fTPM live without Tcg2, attempting PCR cap", EFI_NOT_STARTED);
-    PlatformTpmCapOrStop ();
+    PlatformTpmCapOrRevoke ();
   } else {
     PlatformTpmStatus ("configured fTPM failed, boot not measured", EFI_ERROR (Status) ? Status : EFI_NOT_STARTED);
   }
@@ -1113,7 +1144,11 @@ PlatformTpmBootGate (
 
   if (EFI_ERROR (Status)) {
     PlatformTpmStatus ("Tcg2 unavailable, attempting PCR cap", Status);
-    PlatformTpmCapOrStop ();
+    if (PlatformTpmCapOrRevoke ()) {
+      PlatformConnectLocalConsoles ();
+      PlatformTpmWarnFailed ();
+    }
+
     return;
   }
 
@@ -1139,7 +1174,11 @@ PlatformTpmBootGate (
 
     // Disabling protects platform authorization, but a hierarchy failure
     // still requires an unrecoverable PCR chain under recovery-boot policy.
-    PlatformTpmCapOrStop ();
+    // A TPM that Tcg2Dxe revoked refuses all of this and ends up here too.
+    if (PlatformTpmCapOrRevoke ()) {
+      PlatformConnectLocalConsoles ();
+      PlatformTpmWarnFailed ();
+    }
   } else {
     PlatformTpmStatus ("platform hierarchy protected", EFI_SUCCESS);
   }

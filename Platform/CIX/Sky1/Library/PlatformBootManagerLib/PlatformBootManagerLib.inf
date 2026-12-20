@@ -61,6 +61,7 @@
   Tcg2PhysicalPresenceLib
   Tpm2CommandLib
   Tpm2DeviceLib
+  Tpm2RevokeLib
   TpmPlatformHierarchyLib
 
 [FeaturePcd]

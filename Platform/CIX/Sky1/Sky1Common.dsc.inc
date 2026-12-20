@@ -304,6 +304,13 @@
   Tpm2DeviceLib|SecurityPkg/Library/Tpm2DeviceLibRouter/Tpm2DeviceLibRouterDxe.inf
   TpmPlatformHierarchyLib|SecurityPkg/Library/PeiDxeTpmPlatformHierarchyLibNull/PeiDxeTpmPlatformHierarchyLib.inf
 !endif
+  # Tcg2Dxe, DxeTpm2MeasureBootLib and the boot manager revoke a TPM whose
+  # PCR protection is unproven instead of stopping the boot.
+!if $(FTPM_SUPPORT) == TRUE
+  Tpm2RevokeLib|Platform/CIX/Sky1/Library/FtpmRevokeLib/FtpmRevokeLib.inf
+!else
+  Tpm2RevokeLib|SecurityPkg/Library/Tpm2RevokeLibNull/Tpm2RevokeLibNull.inf
+!endif
 
   # Library for Vendor Guid Variable Sync From Flash
   CixGPNVLib|Platform/CIX/Sky1/Library/CixGPNVLib/CixGPNVLib.inf

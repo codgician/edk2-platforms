@@ -7,14 +7,20 @@
   its session after Tcg2Dxe has recorded the ExitBootServices events, so the
   OS can open the same instance and observe the PCRs firmware extended.
   A TA that fails the start-up self-test query is never published as usable,
-  and its session is held, so the OS cannot use it either; see ProbeFtpm.
+  and is revoked for the rest of the boot; see ProbeFtpm. Any component that
+  cannot prove PCR protection later revokes it the same way instead of
+  stopping the boot (FTPM_INIT_PROTOCOL.Revoke, Tpm2RevokeLib): the TA
+  refuses every later command and session, the transport refuses every
+  later command, and the session is held through ExitBootServices, so the
+  OS cannot use it either; see RevokeForBoot.
 
   The outcome is published in the volatile variable FtpmStatus under
   gCixFtpmInitProtocolGuid, readable from the OS for diagnostics. From
   ReadyToBoot on, the OEM ACPI table OEMF also carries it as one ASCII line,
   rewritten in place through ExitBootServices, where variables are unsafe.
-  Both record every OpenSession attempt, whether the TPM started, and whether
-  the boot manager warned that a failed TPM leaves the boot unmeasured.
+  Both record every OpenSession attempt, whether the TPM started, whether
+  it was revoked, and whether the boot manager warned that a failed TPM
+  leaves the boot unmeasured.
 
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
@@ -43,6 +49,12 @@
 // fTPM TA command: [in] memref[0] TPM command, [in/out] memref[1] response.
 //
 #define FTPM_TA_SUBMIT_COMMAND  0
+//
+// One-way for the instance (SINGLE_INSTANCE | KEEP_ALIVE: until reboot):
+// every later command and new session gets TEE_ERROR_ACCESS_DENIED.
+// No parameters. optee-ftpm-sky1 363c8ff, include/ftpm_ta.h.
+//
+#define FTPM_TA_REVOKE          0x80000001
 #define FTPM_TA_MAX_COMMAND     0x1000
 #define FTPM_TA_MAX_RESPONSE    0x1000
 
@@ -60,11 +72,12 @@
 // "OEMx" signatures are reserved for OEM tables; Linux exposes this one at
 // /sys/firmware/acpi/tables/OEMF and never loads it as AML. Revision 2 grew
 // the text and appended the open-attempts, opens, start and warned fields;
-// revision 3 appended the probe, probe-data and held fields.
+// revision 3 appended the probe, probe-data and held fields; revision 4
+// grew the text and appended the revoked, ta-revoke and ta fields.
 //
 #define FTPM_ACPI_STATUS_SIGNATURE  SIGNATURE_32 ('O', 'E', 'M', 'F')
-#define FTPM_ACPI_STATUS_REVISION   3
-#define FTPM_ACPI_STATUS_TEXT_SIZE  512
+#define FTPM_ACPI_STATUS_REVISION   4
+#define FTPM_ACPI_STATUS_TEXT_SIZE  768
 
 //
 // Leading outData bytes of the probe reply kept for diagnostics: in TPM
@@ -112,6 +125,12 @@ STATIC UINT32       mProbeOrigin;
 STATIC UINT32       mProbeCode;
 STATIC UINT8        mProbeData[FTPM_PROBE_DATA_MAX];
 STATIC UINTN        mProbeDataSize;
+STATIC BOOLEAN      mRevoked;
+STATIC CHAR8        mRevokeReason[80];
+STATIC BOOLEAN      mTaRevokeSent;
+STATIC TEEC_Result  mTaRevokeResult;
+STATIC UINT32       mTaRevokeOrigin;
+STATIC BOOLEAN      mBootServicesExiting;
 
 //
 // The installed OEMF copy, written in place after ReadyToBoot.
@@ -235,7 +254,8 @@ FormatOpenHistory (
 
 /**
   Render "probe=result/origin/code probe-data=hex held=0|1", with "-" for
-  a probe that did not run and for empty data. Plain memory writes only.
+  a probe that did not run and for empty data; held is a revoked, still
+  open session. Plain memory writes only.
 **/
 STATIC
 VOID
@@ -261,7 +281,38 @@ FormatProbe (
     Length += AsciiSPrint (Buffer + Length, Size - Length, "%02x", mProbeData[Index]);
   }
 
-  AsciiSPrint (Buffer + Length, Size - Length, " held=%u", (UINT32)(mProbeFailed && mSessionOpen));
+  AsciiSPrint (Buffer + Length, Size - Length, " held=%u", (UINT32)(mRevoked && mSessionOpen));
+}
+
+/**
+  Render "revoked=\"reason\" ta-revoke=result/origin", with "-" before a
+  revocation and for a TA call that was not made, and " ta=dead" if the TA
+  instance was already dead. Plain memory writes only.
+**/
+STATIC
+VOID
+FormatRevoke (
+  OUT CHAR8  *Buffer,
+  IN  UINTN  Size
+  )
+{
+  UINTN  Length;
+
+  if (!mRevoked) {
+    AsciiSPrint (Buffer, Size, "revoked=- ta-revoke=-");
+    return;
+  }
+
+  Length = AsciiSPrint (Buffer, Size, "revoked=\"%a\" ta-revoke=", mRevokeReason);
+  if (!mTaRevokeSent) {
+    AsciiSPrint (Buffer + Length, Size - Length, "-");
+    return;
+  }
+
+  Length += AsciiSPrint (Buffer + Length, Size - Length, "0x%x/%u", mTaRevokeResult, mTaRevokeOrigin);
+  if (mTaRevokeResult == TEEC_ERROR_TARGET_DEAD) {
+    AsciiSPrint (Buffer + Length, Size - Length, " ta=dead");
+  }
 }
 
 STATIC
@@ -270,18 +321,20 @@ PublishStatus (
   VOID
   )
 {
-  CHAR8  Text[320];
+  CHAR8  Text[512];
   CHAR8  Opens[FTPM_OPEN_ATTEMPTS_MAX * 24];
   CHAR8  Probe[96];
+  CHAR8  Revoke[144];
   UINTN  Length;
 
   FormatOpenHistory (Opens, sizeof (Opens));
   FormatProbe (Probe, sizeof (Probe));
+  FormatRevoke (Revoke, sizeof (Revoke));
   Length = AsciiSPrint (
                         Text,
                         sizeof (Text),
                         "client=%r open=0x%x/%u session=%a commands=%u failures=%u last-failure=0x%x/%u "
-                        "open-attempts=%u opens=%a start=%a warned=%u %a\n",
+                        "open-attempts=%u opens=%a start=%a warned=%u %a %a\n",
                         mClientStatus,
                         mOpenResult,
                         mOpenOrigin,
@@ -294,7 +347,8 @@ PublishStatus (
                         Opens,
                         StartState (),
                         (UINT32)mStartFailureWarned,
-                        Probe
+                        Probe,
+                        Revoke
                         );
   gRT->SetVariable (
                     FTPM_STATUS_VARIABLE,
@@ -319,11 +373,13 @@ RenderAcpiStatus (
   OPTEE_CLIENT_DIAGNOSTICS  Client;
   CHAR8                     Opens[FTPM_OPEN_ATTEMPTS_MAX * 24];
   CHAR8                     Probe[96];
+  CHAR8                     Revoke[144];
   UINTN                     Length;
 
   OpteeClientGetDiagnostics (&Client);
   FormatOpenHistory (Opens, sizeof (Opens));
   FormatProbe (Probe, sizeof (Probe));
+  FormatRevoke (Revoke, sizeof (Revoke));
   ZeroMem (Table->Text, sizeof (Table->Text));
   Length = AsciiSPrint (
                         Table->Text,
@@ -331,7 +387,7 @@ RenderAcpiStatus (
                         "FTPM stage=%a client=%r open=0x%x/%u commands=%u failures=%u first-failure=0x%x/%u "
                         "closes=%u close=0x%x client-broken=%u broken-call=%u broken-rpcs=%u "
                         "rejects=%u first-reject=\"%a\" value=0x%lx status=0x%lx "
-                        "open-attempts=%u opens=%a start=%a warned=%u %a",
+                        "open-attempts=%u opens=%a start=%a warned=%u %a %a",
                         mStage,
                         mClientStatus,
                         mOpenResult,
@@ -353,7 +409,8 @@ RenderAcpiStatus (
                         Opens,
                         StartState (),
                         (UINT32)mStartFailureWarned,
-                        Probe
+                        Probe,
+                        Revoke
                         );
 
   // PrintLib would expand "\n" to CR LF; end the line Unix-style. The
@@ -505,7 +562,7 @@ FtpmReportStartFailure (
   OUT FTPM_START_FAILURE  *Failure
   )
 {
-  if (!StartFailed ()) {
+  if (!StartFailed () && !mRevoked) {
     return EFI_NOT_FOUND;
   }
 
@@ -513,6 +570,7 @@ FtpmReportStartFailure (
   Failure->OpenResult   = mOpenResult;
   Failure->OpenOrigin   = mOpenOrigin;
   Failure->OpenAttempts = mOpenAttempts;
+  Failure->RevokeReason = mRevoked ? mRevokeReason : NULL;
   if (mProbeFailed) {
     Failure->OpenResult = (mProbeResult != TEEC_SUCCESS) ? mProbeResult : mProbeCode;
     Failure->OpenOrigin = mProbeOrigin;
@@ -679,12 +737,91 @@ FtpmSubmitCommand (
   return Status;
 }
 
+/**
+  Revoke the TPM for the rest of this boot; see FTPM_REVOKE. One-way: the
+  first reason is kept. Safe in ExitBootServices notifications: the TA call
+  uses the client's static resources, and from BeforeExitBootServices on
+  only serial and OEMF diagnostics are written.
+
+  An instance that already died (TEE_ERROR_TARGET_DEAD) cannot be told to
+  refuse: OP-TEE destroyed it, and an OS that runs tee-supplicant with the
+  TA binary can load a fresh instance with reset PCRs. Firmware cannot
+  prevent that; OEMF records it as ta=dead.
+
+  @param[in] Reason  Why PCR protection is unproven.
+  @param[in] Status  The failure that left it unproven.
+**/
+STATIC
+VOID
+RevokeForBoot (
+  IN CONST CHAR8  *Reason,
+  IN EFI_STATUS   Status
+  )
+{
+  TEEC_Operation  Operation;
+  CHAR8           Decision[160];
+
+  if (mRevoked) {
+    return;
+  }
+
+  // The transport, including the resident cap path, refuses from now on;
+  // OnExitBootServices holds the session.
+  mRevoked       = TRUE;
+  mSessionUsable = FALSE;
+  AsciiSPrint (mRevokeReason, sizeof (mRevokeReason), "%a", Reason);
+  if (mSessionOpen) {
+    mTaRevokeSent   = TRUE;
+    mTaRevokeOrigin = TEEC_ORIGIN_API;
+    if (mCommandBusy) {
+      // Never re-enter the client from a notification that interrupted a command.
+      mTaRevokeResult = TEEC_ERROR_BUSY;
+    } else {
+      ZeroMem (&Operation, sizeof (Operation));
+      Operation.paramTypes = TEEC_PARAM_TYPES (TEEC_NONE, TEEC_NONE, TEEC_NONE, TEEC_NONE);
+      mTaRevokeResult      = TEEC_InvokeCommand (&mSession, FTPM_TA_REVOKE, &Operation, &mTaRevokeOrigin);
+    }
+
+    AsciiSPrint (
+                 Decision,
+                 sizeof (Decision),
+                 "TPM revoked for this boot (%a), TA revoke 0x%x/%u, session held",
+                 mRevokeReason,
+                 mTaRevokeResult,
+                 mTaRevokeOrigin
+                 );
+  } else {
+    AsciiSPrint (Decision, sizeof (Decision), "TPM revoked for this boot (%a), no TA session", mRevokeReason);
+  }
+
+  ReportDecision (Decision, Status, FALSE, mBootServicesExiting);
+  if (!mBootServicesExiting) {
+    PublishStatus ();
+  }
+
+  UpdateAcpiStatus (NULL);
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+FtpmRevoke (
+  IN FTPM_INIT_PROTOCOL  *This,
+  IN CONST CHAR8         *Reason,
+  IN EFI_STATUS          Status
+  )
+{
+  RevokeForBoot (Reason, Status);
+  return EFI_SUCCESS;
+}
+
 STATIC FTPM_INIT_PROTOCOL  mFtpmProtocol = {
   FtpmGetSession,
   FtpmOpenSession,
   FtpmGetStatus,
   FtpmSubmitCommand,
-  FtpmReportStartFailure
+  FtpmReportStartFailure,
+  FtpmRevoke
 };
 
 /** Private transport used only by this module's pre-publication cap. **/
@@ -713,6 +850,7 @@ OnBeforeExitBootServices (
   IN VOID       *Context
   )
 {
+  mBootServicesExiting = TRUE;
   OpteeClientApiExitBootServices ();
   UpdateAcpiStatus ("before-ebs");
 }
@@ -720,8 +858,8 @@ OnBeforeExitBootServices (
 /**
   Runs at TPL_CALLBACK, after Tcg2Dxe's TPL_NOTIFY final measurements.
   Preserve failed-close ownership but allow OS handoff: the OS may boot
-  without a TPM if it cannot open the single-session TA. A session that
-  failed the probe is held on purpose. No variable calls.
+  without a TPM if it cannot open the single-session TA. A revoked session
+  is held on purpose. No variable calls.
 **/
 STATIC
 VOID
@@ -736,8 +874,8 @@ OnExitBootServices (
   // Records the final measurements even if the close below never returns.
   UpdateAcpiStatus ("ebs");
   mSessionUsable = FALSE;
-  if (mProbeFailed) {
-    // The OS must not open a TPM that measured nothing; see ProbeFtpm.
+  if (mRevoked) {
+    // The OS must not open a TPM whose PCRs are unproven; see RevokeForBoot.
     UpdateAcpiStatus ("ebs-held");
     return;
   }
@@ -847,10 +985,9 @@ OpenFtpmSession (
   Every later command takes the same path. A TA whose replies fail the frame
   checks (upstream optee_ftpm leaves the response size at capacity), or whose
   TPM is in failure mode, fails them all: Tcg2Dxe could then neither measure
-  nor cap PCRs, and stops the boot. Such a session is revoked instead, so the
-  TPM reads as failed and the boot manager warns and continues. It is also
-  held through ExitBootServices: the single-session TA then refuses the OS,
-  which cannot use a TPM that measured nothing.
+  nor cap PCRs. Such a session is revoked instead (RevokeForBoot), so the
+  TPM reads as failed and the boot manager warns and continues; the OS
+  cannot use a TPM that measured nothing.
 **/
 STATIC
 VOID
@@ -909,6 +1046,7 @@ ProbeFtpm (
                mProbeCode
                );
   ReportDecision (Decision, mProbeResult, TRUE, FALSE);
+  RevokeForBoot ("self-test query failed", EFI_DEVICE_ERROR);
 }
 
 /**
@@ -992,13 +1130,11 @@ FtpmDxeEntryPoint (
       ReportDecision ("protocol installation failed, capping PCRs 0-7", Status, FALSE, FALSE);
       CapStatus = PlatformTpmCapPcrs ();
       if (EFI_ERROR (CapStatus)) {
-        ReportDecision ("PCR cap unproven, boot stopped", CapStatus, FALSE, FALSE);
-        for (;;) {
-          CpuDeadLoop ();
-        }
+        ReportDecision ("PCR cap unproven", CapStatus, FALSE, FALSE);
+        RevokeForBoot ("PCR cap unproven after protocol installation failed", CapStatus);
+      } else {
+        ReportDecision ("PCRs 0-7 capped, continuing without TPM protocol", EFI_SUCCESS, FALSE, FALSE);
       }
-
-      ReportDecision ("PCRs 0-7 capped, continuing without TPM protocol", EFI_SUCCESS, FALSE, FALSE);
     }
     // Keep the live session, client records and EBS code resident. Do not
     // finalize: an unconfirmed close/cache drain cannot release SHM.

@@ -87,6 +87,8 @@ STATIC UINTN                           mProtectCount;
 STATIC UINTN                           mDisableCount;
 STATIC UINTN                           mCapCount;
 STATIC BOOLEAN                         mStopped;
+STATIC EFI_STATUS                      mRevokeStatus;
+STATIC UINTN                           mRevokeCalls;
 STATIC EFI_SIMPLE_TEXT_INPUT_PROTOCOL  mInput;
 STATIC EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL mOutput;
 STATIC EFI_BOOT_SERVICES               mBootServices;
@@ -135,10 +137,29 @@ EfiEventGroupSignal (
   // signals EndOfDxe before PP and the lock; other boots lock first.
   assert_int_equal (mPpCount, (mTpmAbsent || mTpmNotPresent || mEarlyCap || mNeedConfirm) ? 0 : 1);
   assert_int_equal (mProtectCount, (mTpmAbsent || mTpmNotPresent || mEarlyCap || mNeedConfirm) ? 0 : 1);
-  if (mEarlyCap || (EFI_ERROR (mHierarchyStatus) && !mNeedConfirm)) {
+  // A revoked TPM joins the consoles only after its failed cap.
+  if (mRevokeCalls != 0) {
+    assert_true (EFI_ERROR (mRawStatus) || EFI_ERROR (mCapStatus) || mBadAllocation);
+  } else if (mEarlyCap || (EFI_ERROR (mHierarchyStatus) && !mNeedConfirm)) {
     assert_int_equal (mCapCount, 8);
   }
   return EFI_SUCCESS;
+}
+/** Sky1's Tpm2RevokeLib: FTPMDxe revokes and reports the first reason. **/
+EFI_STATUS EFIAPI
+Tpm2RevokeForBoot (
+  CONST CHAR8 *Reason,
+  EFI_STATUS Status
+  )
+{
+  assert_true (EFI_ERROR (Status));
+  mRevokeCalls++;
+  Trace ('X');
+  if (!EFI_ERROR (mRevokeStatus) && (mStartFailure.RevokeReason == NULL)) {
+    mStartFailure.RevokeReason = Reason;
+    mStartFailureStatus        = EFI_SUCCESS;
+  }
+  return mRevokeStatus;
 }
 VOID EFIAPI
 Tcg2PhysicalPresenceLibProcessRequest (
@@ -552,6 +573,7 @@ RunScenario (
   mCapStatus                      = CapStatus;
   mPpCount = mProtectCount = mDisableCount = mCapCount = mTraceSize = mEndOfDxeCount = 0;
   mStopped                        = FALSE;
+  mRevokeCalls                    = 0;
   mSerialLength = mConsoleLength = 0;
   mSerialText[0] = mConsoleText[0] = 0;
   ZeroMem (&mAllocation, sizeof (mAllocation));
@@ -641,14 +663,65 @@ CapFallback (
   assert_int_equal (mCapCount, 8);
   assert_int_equal (SerialLines (), 3);
 }
+/** A TPM started healthy; FTPMDxe reports nothing until it is revoked. **/
 STATIC VOID
-CapFailureStops (
+HealthyFtpm (
+  VOID
+  )
+{
+  ZeroMem (&mStartFailure, sizeof (mStartFailure));
+  mStartFailureStatus = EFI_NOT_FOUND;
+  mFtpmLocateStatus   = EFI_SUCCESS;
+  mRevokeStatus       = EFI_SUCCESS;
+}
+
+STATIC VOID AssertWarnedWith (CONST CHAR8 *Head, CONST CHAR8 *Detail);
+
+STATIC CONST CHAR8  mRevokedHead[] = "\r\n*** WARNING: the firmware TPM failed. ***\r\n";
+
+STATIC VOID
+CapFailureRevokes (
   VOID **State
   )
 {
+  // Hierarchy protection, its disable and the cap all fail, as they do for
+  // a TPM that Tcg2Dxe already revoked: revoke (again), warn and continue.
+  HealthyFtpm ();
   RunScenario (EFI_DEVICE_ERROR, EFI_DEVICE_ERROR, EFI_DEVICE_ERROR);
-  assert_true (mStopped);
-  assert_int_equal (SerialLines (), 3);
+  assert_false (mStopped);
+  assert_int_equal (mRevokeCalls, 1);
+  assert_string_equal (mTrace, "PHDCXEVVVVVVSGKRWU");
+  assert_non_null (strstr (mSerialText, "TPM BootGate: PCR cap failed (Device Error)\r\n"
+                                        "TPM BootGate: TPM revoked for this boot, continuing (Device Error)\r\n"));
+  AssertWarnedWith (mRevokedHead, "    The TPM is revoked for this boot: boot manager PCR cap failed.\r\n");
+
+  // Tcg2Dxe revoked first: the warning names its reason.
+  HealthyFtpm ();
+  mStartFailure.RevokeReason = "PCR bank discovery failed, protection unproven";
+  mStartFailureStatus        = EFI_SUCCESS;
+  RunScenario (EFI_DEVICE_ERROR, EFI_DEVICE_ERROR, EFI_DEVICE_ERROR);
+  assert_false (mStopped);
+  AssertWarnedWith (mRevokedHead, "    The TPM is revoked for this boot: PCR bank discovery failed, protection unproven.\r\n");
+}
+
+STATIC VOID
+RevokeRefusedStops (
+  VOID **State
+  )
+{
+  // Without a revocable TPM (the NULL library, or no fTPM protocol) an
+  // unproven cap still stops before any console or option runs.
+  STATIC CONST EFI_STATUS Refusals[] = { EFI_UNSUPPORTED, EFI_NOT_FOUND };
+
+  for (UINTN Index = 0; Index < ARRAY_SIZE (Refusals); Index++) {
+    HealthyFtpm ();
+    mRevokeStatus = Refusals[Index];
+    RunScenario (EFI_DEVICE_ERROR, EFI_DEVICE_ERROR, EFI_DEVICE_ERROR);
+    assert_true (mStopped);
+    assert_int_equal (mRevokeCalls, 1);
+    assert_string_equal (mTrace, "PHDCX!");
+  }
+  HealthyFtpm ();
 }
 STATIC VOID
 AbsentTpm (
@@ -689,6 +762,8 @@ ConfiguredFtpm (
   mStartFailure.OpenResult   = TEEC_ERROR_TARGET_DEAD;
   mStartFailure.OpenOrigin   = TEEC_ORIGIN_TEE;
   mStartFailure.OpenAttempts = 3;
+  mStartFailure.RevokeReason = NULL;
+  mRevokeStatus              = EFI_SUCCESS;
 }
 
 STATIC VOID
@@ -716,13 +791,14 @@ Registered (
 
 /** The warning reached the console splitter and the serial port, highlighted. **/
 STATIC VOID
-AssertWarned (
+AssertWarnedWith (
+  CONST CHAR8 *Head,
   CONST CHAR8 *Detail
   )
 {
   CHAR8  Expected[512];
 
-  snprintf (Expected, sizeof (Expected), "%s%s%s", mWarningHead, Detail, mWarningTail);
+  snprintf (Expected, sizeof (Expected), "%s%s%s", Head, Detail, mWarningTail);
   assert_non_null (strstr (mConsoleText, Expected));
   assert_non_null (strstr (mSerialText, Expected));
   assert_int_equal (mAttributeCount, 2);
@@ -732,6 +808,14 @@ AssertWarned (
   // Every built-in console joined before the warning.
   assert_true (Registered (ConOut, &mSerialConsole));
   assert_true (Registered (ConOut, &mGopPath));
+}
+
+STATIC VOID
+AssertWarned (
+  CONST CHAR8 *Detail
+  )
+{
+  AssertWarnedWith (mWarningHead, Detail);
 }
 
 STATIC VOID
@@ -810,14 +894,16 @@ LiveFtpmWithoutTcg2 (
   assert_non_null (strstr (mSerialText, "TPM BootGate: PCRs 0-7 capped, continuing (Success)\r\n"));
   AssertWarned ("    The fTPM started, but the TCG2 measurement service is unavailable.\r\n");
 
-  // An unproven cap still stops the boot.
+  // An unproven cap revokes the TPM, then warns.
   ConfiguredFtpm ();
+  HealthyFtpm ();
   mEarlyCap     = TRUE;
   mUseTpmStatus = EFI_SUCCESS;
   RunScenario (EFI_SUCCESS, EFI_SUCCESS, EFI_DEVICE_ERROR);
-  assert_true (mStopped);
-  assert_string_equal (mTrace, "C!");
-  assert_int_equal (mReportCalls, 0);
+  assert_false (mStopped);
+  assert_string_equal (mTrace, "CXEVVVVVVSGKRWU");
+  assert_int_equal (mRevokeCalls, 1);
+  AssertWarnedWith (mRevokedHead, "    The TPM is revoked for this boot: boot manager PCR cap failed.\r\n");
   RestorePolicy ();
 }
 
@@ -929,21 +1015,25 @@ CapabilityFailureCaps (VOID **State)
 }
 
 STATIC VOID
-UnprovenCapStops (VOID **State)
+UnprovenCapRevokes (VOID **State)
 {
-  mEarlyCap = TRUE;
-  mLocateStatus = EFI_DEVICE_ERROR;
-  mRawStatus = EFI_TIMEOUT;
-  RunScenario (EFI_SUCCESS, EFI_SUCCESS, EFI_SUCCESS);
-  assert_true (mStopped);
-  assert_int_equal (mCapCount, 0);
-  assert_int_equal (SerialLines (), 2);
+  // Tcg2 unusable and its PCRs cannot be capped: revoke, warn, continue.
+  for (UINTN Case = 0; Case < 2; Case++) {
+    HealthyFtpm ();
+    mEarlyCap = TRUE;
+    mLocateStatus = EFI_DEVICE_ERROR;
+    mRawStatus = (Case == 0) ? EFI_TIMEOUT : EFI_SUCCESS;
+    mBadAllocation = (Case == 1);
+    RunScenario (EFI_SUCCESS, EFI_SUCCESS, EFI_SUCCESS);
+    assert_false (mStopped);
+    assert_int_equal (mCapCount, 0);
+    assert_int_equal (mRevokeCalls, 1);
+    assert_string_equal (mTrace, "XEVVVVVVSGKRWU");
+    assert_non_null (strstr (mSerialText, (Case == 0) ? "TPM BootGate: PCR cap failed (Time out)\r\n" :
+                                          "TPM BootGate: PCR cap failed (Compromised Data)\r\n"));
+    AssertWarnedWith (mRevokedHead, "    The TPM is revoked for this boot: boot manager PCR cap failed.\r\n");
+  }
   mRawStatus = EFI_SUCCESS;
-  mBadAllocation = TRUE;
-  RunScenario (EFI_SUCCESS, EFI_SUCCESS, EFI_SUCCESS);
-  assert_true (mStopped);
-  assert_int_equal (mCapCount, 0);
-  assert_int_equal (SerialLines (), 2);
   mBadAllocation = FALSE;
   mLocateStatus = EFI_SUCCESS;
   mEarlyCap = FALSE;
@@ -996,8 +1086,8 @@ main (
   )
 {
   const struct CMUnitTest Tests[] = {
-    cmocka_unit_test (GateOrder), cmocka_unit_test (DisableFallback), cmocka_unit_test (CapFallback), cmocka_unit_test (CapFailureStops), cmocka_unit_test (AbsentTpm), cmocka_unit_test (PromptOnAllConsoles), cmocka_unit_test (PromptWithoutSerialTerminal)
-    , cmocka_unit_test (LookupFailureCaps), cmocka_unit_test (CapabilityFailureCaps), cmocka_unit_test (UnprovenCapStops), cmocka_unit_test (RawCapBanks)
+    cmocka_unit_test (GateOrder), cmocka_unit_test (DisableFallback), cmocka_unit_test (CapFallback), cmocka_unit_test (CapFailureRevokes), cmocka_unit_test (RevokeRefusedStops), cmocka_unit_test (AbsentTpm), cmocka_unit_test (PromptOnAllConsoles), cmocka_unit_test (PromptWithoutSerialTerminal)
+    , cmocka_unit_test (LookupFailureCaps), cmocka_unit_test (CapabilityFailureCaps), cmocka_unit_test (UnprovenCapRevokes), cmocka_unit_test (RawCapBanks)
     , cmocka_unit_test (DisabledTpm), cmocka_unit_test (FailedTpmWarns), cmocka_unit_test (LiveFtpmWithoutTcg2), cmocka_unit_test (Tcg2ReportsNoTpm)
   };
   if (getenv ("GATE_TEST_FILTER") != NULL) {

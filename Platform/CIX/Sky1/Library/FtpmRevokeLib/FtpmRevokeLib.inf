@@ -1,0 +1,30 @@
+## @file
+#  Tpm2RevokeLib for the Sky1 firmware TPM, through FTPM_INIT_PROTOCOL.
+#  No dependency on the protocol: BDS and SecurityStubDxe must not wait for
+#  FTPMDxe.
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x0001001B
+  BASE_NAME                      = FtpmRevokeLib
+  FILE_GUID                      = f61b1b4d-1cce-427b-8bb8-a0a1dbfbcefa
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = Tpm2RevokeLib|DXE_DRIVER
+
+[Sources]
+  FtpmRevokeLib.c
+
+[Packages]
+  MdeModulePkg/MdeModulePkg.dec
+  MdePkg/MdePkg.dec
+  Platform/CIX/Sky1/Sky1.dec
+  SecurityPkg/SecurityPkg.dec
+
+[LibraryClasses]
+  UefiBootServicesTableLib
+
+[Protocols]
+  gCixFtpmInitProtocolGuid    ## SOMETIMES_CONSUMES
