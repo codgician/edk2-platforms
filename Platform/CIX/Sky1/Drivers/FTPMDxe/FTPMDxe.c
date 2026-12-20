@@ -96,6 +96,7 @@ STATIC TEEC_Session  mSession;
 STATIC BOOLEAN       mSessionOpen;
 STATIC EFI_EVENT     mBeforeExitBootServicesEvent;
 STATIC EFI_EVENT     mExitBootServicesEvent;
+STATIC EFI_EVENT     mRevokedEvent;
 STATIC BOOLEAN       mSessionUsable;
 STATIC BOOLEAN       mCommandBusy;
 STATIC UINT8         mResponseBuffer[FTPM_TA_MAX_RESPONSE];
@@ -676,6 +677,13 @@ ExchangeCommand (
   return Status;
 }
 
+STATIC
+VOID
+RevokeForBoot (
+  IN CONST CHAR8  *Reason,
+  IN EFI_STATUS   Status
+  );
+
 /**
   Validate the command and submit it through ExchangeCommand.
 
@@ -733,15 +741,23 @@ FtpmSubmitCommand (
   }
 
   mCommandBusy = FALSE;
+  if (!mSessionUsable) {
+    // The exchange lost the session: a fatal transport failure.
+    RevokeForBoot ("TPM transport failed", Status);
+  }
+
   return Status;
 }
 
 /**
   Revoke the TPM for the rest of this boot; see EDKII_TPM2_REVOKE_PROTOCOL.
-  One-way: the first reason is kept. Safe in ExitBootServices notifications:
-  the TA call uses the client's static resources, and from
-  BeforeExitBootServices on only serial and OEMF diagnostics are written and
-  Tcg2Dxe, the only revoker left, reports its own revocation.
+  One-way: the first reason is kept. Tcg2Dxe learns of it through the event
+  retained at entry, before the TA call and any publication, so that neither
+  a slow TA nor exhausted pool can leave it reporting the TPM present.
+  Safe in ExitBootServices notifications: the TA call uses the client's
+  static resources, and from BeforeExitBootServices on only serial and OEMF
+  diagnostics are written and Tcg2Dxe, the only revoker left, reports its
+  own revocation.
 
   An instance that already died (TEE_ERROR_TARGET_DEAD) cannot be told to
   refuse: OP-TEE destroyed it, and an OS that runs tee-supplicant with the
@@ -760,6 +776,7 @@ RevokeForBoot (
 {
   TEEC_Operation  Operation;
   CHAR8           Decision[160];
+  EFI_STATUS      SignalStatus;
 
   if (mRevoked) {
     return;
@@ -769,6 +786,7 @@ RevokeForBoot (
   mRevoked       = TRUE;
   mSessionUsable = FALSE;
   AsciiSPrint (mRevokeReason, sizeof (mRevokeReason), "%a", Reason);
+  SignalStatus = mBootServicesExiting ? EFI_SUCCESS : gBS->SignalEvent (mRevokedEvent);
   if (mSessionOpen) {
     mTaRevokeSent   = TRUE;
     mTaRevokeOrigin = TEEC_ORIGIN_API;
@@ -794,9 +812,12 @@ RevokeForBoot (
   }
 
   ReportDecision (Decision, Status, FALSE, mBootServicesExiting);
+  if (EFI_ERROR (SignalStatus)) {
+    ReportDecision ("revocation not signaled to Tcg2Dxe", SignalStatus, FALSE, FALSE);
+  }
+
   if (!mBootServicesExiting) {
     PublishStatus ();
-    EfiEventGroupSignal (&gEdkiiTpm2RevokedEventGroupGuid);
   }
 
   UpdateAcpiStatus (NULL);
@@ -1078,6 +1099,22 @@ FtpmDxeEntryPoint (
   if (EFI_ERROR (Status)) {
     gBS->CloseEvent (mBeforeExitBootServicesEvent);
     ReportDecision ("EBS callback unavailable, TPM skipped", Status, FALSE, FALSE);
+    return Status;
+  }
+
+  // Signaled by RevokeForBoot, which must not allocate an event of its own.
+  Status = gBS->CreateEventEx (
+                               EVT_NOTIFY_SIGNAL,
+                               TPL_CALLBACK,
+                               EfiEventEmptyFunction,
+                               NULL,
+                               &gEdkiiTpm2RevokedEventGroupGuid,
+                               &mRevokedEvent
+                               );
+  if (EFI_ERROR (Status)) {
+    gBS->CloseEvent (mExitBootServicesEvent);
+    gBS->CloseEvent (mBeforeExitBootServicesEvent);
+    ReportDecision ("revocation event unavailable, TPM skipped", Status, FALSE, FALSE);
     return Status;
   }
 

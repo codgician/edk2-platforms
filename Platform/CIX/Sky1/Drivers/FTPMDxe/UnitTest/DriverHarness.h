@@ -56,6 +56,8 @@ typedef struct {
   //
   EFI_STATUS                  EventResult;
   UINTN                       EventFailCall;  ///< 0: every registration.
+  BOOLEAN                     NoPool;         ///< DXE Core cannot allocate events.
+  EFI_STATUS                  SignalResult;
   EFI_STATUS                  ReadyEventResult;
   EFI_STATUS                  InstallResult;
   EFI_STATUS                  AcpiLocateResult;
@@ -79,6 +81,7 @@ typedef struct {
   UINTN                       ClosedEvents;
   UINTN                       EventCalls;
   UINTN                       RevokedSignals;
+  UINTN                       SignalSawPublished; ///< TestPublished () at the signal.
   UINTN                       VariableWrites;
   UINTN                       ConsoleWrites;
   UINTN                       AcpiUninstalls;
@@ -119,6 +122,12 @@ TestExitBootServices (
 
 BOOLEAN
 TestSessionStillOpen (
+  VOID
+  );
+
+/** Grows with every console, variable, serial or TA-revoke publication. **/
+UINTN
+TestPublished (
   VOID
   );
 

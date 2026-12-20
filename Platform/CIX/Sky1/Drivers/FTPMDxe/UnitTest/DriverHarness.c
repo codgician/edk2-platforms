@@ -27,6 +27,8 @@ STATIC EFI_EVENT_NOTIFY      mEbsCallback;
 STATIC EFI_EVENT_NOTIFY      mBeforeEbsCallback;
 STATIC BOOLEAN               mBeforeEbsSignaled;
 
+#define REVOKED_EVENT  ((EFI_EVENT)(UINTN)4)
+
 /** From BeforeExitBootServices on, variable and protocol services are off limits. **/
 STATIC
 BOOLEAN
@@ -97,10 +99,25 @@ MockCreateEventEx (
   BOOLEAN     Before;
 
   TestRequire (!Mock.AtEbs && Tpl == TPL_CALLBACK && Type == EVT_NOTIFY_SIGNAL);
-  Before = (Group == &gEfiEventBeforeExitBootServicesGuid);
-  TestRequire (Before || Group == &gEfiEventExitBootServicesGuid);
   Mock.EventCalls++;
   Status = ((Mock.EventFailCall == 0) || (Mock.EventFailCall == Mock.EventCalls)) ? Mock.EventResult : EFI_SUCCESS;
+  if (Mock.NoPool) {
+    // DXE Core allocates every event from pool.
+    Status = EFI_OUT_OF_RESOURCES;
+  }
+
+  if (Group == &gEdkiiTpm2RevokedEventGroupGuid) {
+    // A member of Tcg2Dxe's revocation group, notifying nothing itself.
+    TestRequire (Notify == EfiEventEmptyFunction && Context == NULL);
+    if (!EFI_ERROR (Status)) {
+      *Event = REVOKED_EVENT;
+    }
+
+    return Status;
+  }
+
+  Before = (Group == &gEfiEventBeforeExitBootServicesGuid);
+  TestRequire (Before || Group == &gEfiEventExitBootServicesGuid);
   if (!EFI_ERROR (Status)) {
     *(Before ? &mBeforeEbsCallback : &mEbsCallback) = Notify;
     *Event = (EFI_EVENT)(UINTN)(Before ? 3 : 1);
@@ -109,14 +126,48 @@ MockCreateEventEx (
   return Status;
 }
 
+VOID EFIAPI
+EfiEventEmptyFunction (
+  EFI_EVENT  Event,
+  VOID       *Context
+  )
+{
+}
+
+UINTN
+TestPublished (
+  VOID
+  )
+{
+  return Mock.ConsoleWrites + Mock.VariableWrites + Mock.TaRevokes + strlen (Mock.Serial);
+}
+
+/**
+  Tcg2Dxe's listener runs synchronously at TPL_NOTIFY; it must find the
+  transport already refusing. Signaling allocates nothing.
+**/
+STATIC EFI_STATUS EFIAPI
+MockSignalEvent (
+  EFI_EVENT  Event
+  )
+{
+  TestRequire (Event == REVOKED_EVENT && !InEbsPath () && !TestUsable ());
+  Mock.SignalSawPublished = TestPublished ();
+  if (!EFI_ERROR (Mock.SignalResult)) {
+    Mock.RevokedSignals++;
+  }
+
+  return Mock.SignalResult;
+}
+
 STATIC EFI_STATUS EFIAPI
 MockCloseEvent (
   EFI_EVENT  Event
   )
 {
-  TestRequire (!Mock.AtEbs && (UINTN)Event == 3);
+  TestRequire (!Mock.AtEbs && ((UINTN)Event == 3 || (UINTN)Event == 1));
   Mock.ClosedEvents++;
-  mBeforeEbsCallback = NULL;
+  *(((UINTN)Event == 3) ? &mBeforeEbsCallback : &mEbsCallback) = NULL;
   return EFI_SUCCESS;
 }
 
@@ -513,15 +564,14 @@ OpteeClientApiExitBootServices (
   Mock.SerialOnly = TRUE;
 }
 
-/** Tcg2Dxe's listener: a revocation outside ExitBootServices reports it. **/
+/** UefiLib's helper creates a temporary group event from pool first. **/
 EFI_STATUS EFIAPI
 EfiEventGroupSignal (
   CONST EFI_GUID  *Group
   )
 {
-  TestRequire (Group == &gEdkiiTpm2RevokedEventGroupGuid && !InEbsPath ());
-  Mock.RevokedSignals++;
-  return EFI_SUCCESS;
+  TestRequire (Group == &gEdkiiTpm2RevokedEventGroupGuid);
+  return Mock.NoPool ? EFI_OUT_OF_RESOURCES : MockSignalEvent (REVOKED_EVENT);
 }
 
 /** Tpm2CommandLib consumers reach the driver as FTpmDeviceLib does. **/
@@ -542,6 +592,7 @@ STATIC EFI_RUNTIME_SERVICES             mRuntimeServices = { .SetVariable = Mock
 STATIC EFI_BOOT_SERVICES                mBootServices    = {
   .CreateEventEx                     = MockCreateEventEx,
   .CloseEvent                        = MockCloseEvent,
+  .SignalEvent                       = MockSignalEvent,
   .InstallMultipleProtocolInterfaces = MockInstall,
   .LocateProtocol                    = MockLocateProtocol,
   .Stall                             = MockStall

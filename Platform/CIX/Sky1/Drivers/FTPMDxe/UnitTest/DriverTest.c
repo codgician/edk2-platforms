@@ -106,7 +106,7 @@ typedef struct {
   UINT32         Capacity;
   BOOLEAN        Unwritten; ///< The TA wrote no reply bytes.
   EFI_STATUS     Expect;
-  BOOLEAN        Unusable;  ///< The transport refuses later commands.
+  BOOLEAN        Unusable;  ///< The session is lost: revoked for the boot.
 } RESPONSE_ROW;
 
 #define NOS  TPM_ST_NO_SESSIONS
@@ -144,6 +144,8 @@ STATIC CONST RESPONSE_ROW  mResponseRows[] = {
   { TEEC_ERROR_SHORT_BUFFER,   NOS,    10,           MAX_UINT32,       32,         FALSE, DEV,                  FALSE },
   { TEEC_ERROR_SHORT_BUFFER,   NOS,    10,           BIG,              32,         FALSE, DEV,                  FALSE },
   // A failed TA call; a dead or unreachable TA takes the transport with it.
+  // A malformed reply or a TA error loses only this command: the TA still
+  // answers, and a measurement it served revokes through Tcg2Dxe.
   { TEEC_ERROR_GENERIC,        NOS,    10,           10,               32,         FALSE, DEV,                  FALSE },
   { TEEC_ERROR_OUT_OF_MEMORY,  NOS,    10,           10,               32,         FALSE, DEV,                  FALSE },
   { TEEC_ERROR_TARGET_DEAD,    NOS,    10,           10,               32,         FALSE, DEV,                  TRUE  },
@@ -182,6 +184,24 @@ Response (
 
   assert_true (IsZeroBuffer (Mock.SavedResponse, TEST_TPM_MAX));
   assert_int_equal (TestUsable (), !Row->Unusable);
+  assert_int_equal (Mock.TaRevokes, Row->Unusable);
+  assert_int_equal (Mock.RevokedSignals, Row->Unusable);
+}
+
+/** A well-framed TPM error is the caller's to handle, not a transport fault. **/
+STATIC void
+TpmError (
+  void  **State
+  )
+{
+  UINT32  Size = 32;
+
+  WriteUnaligned32 ((UINT32 *)(Mock.Response + 6), SwapBytes32 (TPM_RC_FAILURE));
+  assert_int_equal (Submit (&Size), EFI_SUCCESS);
+  assert_int_equal (Size, 10);
+  assert_memory_equal (mOutput + 1, Mock.Response, 10);
+  assert_true (TestUsable ());
+  assert_int_equal (Mock.TaRevokes + Mock.RevokedSignals, 0);
 }
 
 STATIC void
@@ -345,7 +365,9 @@ Revoke (
   CONST CHAR8         *Reason;
   FTPM_START_FAILURE  Failure;
   BOOLEAN             Session;
+  BOOLEAN             Lost;
   UINTN               Calls;
+  UINTN               Published;
   UINT32              Size = 32;
 
   Mock.OpenResult   = (Row->Setup == NoSession) ? TEEC_ERROR_ITEM_NOT_FOUND : TEEC_SUCCESS;
@@ -354,7 +376,10 @@ Revoke (
   Session             = TestSessionStillOpen ();
   Mock.TaRevokeResult = Row->TaResult;
   Mock.TaRevokeOrigin = Row->TaOrigin;
-  Reason              = (Row->Setup == Nested) ? "nested revocation" : "first reason";
+  // A lost session revokes itself; the caller's revocation then changes nothing.
+  Lost      = Session && ((Row->Setup == AfterDeath) || (Row->Setup == AfterTransport));
+  Reason    = (Row->Setup == Nested) ? "nested revocation" : Lost ? "TPM transport failed" : "first reason";
+  Published = TestPublished ();
   if (Row->Setup == Nested) {
     Mock.RevokeDuringCommand = TRUE;
     assert_int_equal (Submit (&Size), EFI_SUCCESS);
@@ -367,12 +392,15 @@ Revoke (
       Mock.InvokeResult = TEEC_SUCCESS;
     }
 
-    assert_int_equal (Mock.Revoke->RevokeForBoot (Reason, EFI_DEVICE_ERROR), EFI_SUCCESS);
+    assert_int_equal (Mock.TaRevokes, Lost);
+    assert_int_equal (Mock.Revoke->RevokeForBoot ("first reason", EFI_DEVICE_ERROR), EFI_SUCCESS);
   }
 
   assert_int_equal (Mock.TaRevokes, (Session && (Row->Setup != Nested)) ? 1 : 0);
   AssertRefused ();
+  // Tcg2Dxe learns first, before the TA call and every diagnostic.
   assert_int_equal (Mock.RevokedSignals, 1);
+  assert_int_equal (Mock.SignalSawPublished, Published);
   assert_true (Mock.ConsoleWrites > 0);
 
   // One-way: a second request keeps the first cause and calls nothing.
@@ -398,6 +426,33 @@ Revoke (
   assert_string_equal (Field (TestAcpiStatusText (), "held"), Session ? "1" : "0");
   assert_string_equal (Field (TestAcpiStatusText (), "ta-revoke"), Row->TaRevoke);
   assert_int_equal (strstr (TestAcpiStatusText (), " ta=dead") != NULL, Row->TaResult == TEEC_ERROR_TARGET_DEAD);
+}
+
+/** Tcg2Dxe hears of a revocation forced by exhausted pool. **/
+STATIC void
+RevokeWithoutPool (
+  void  **State
+  )
+{
+  Mock.NoPool = TRUE;
+  assert_int_equal (Mock.Revoke->RevokeForBoot ("out of resources", EFI_OUT_OF_RESOURCES), EFI_SUCCESS);
+  assert_int_equal (Mock.RevokedSignals, 1);
+  assert_int_equal (Mock.TaRevokes, 1);
+  AssertRefused ();
+}
+
+/** A failed signal is reported; the revocation itself stands. **/
+STATIC void
+RevokeSignalFails (
+  void  **State
+  )
+{
+  Mock.SignalResult = EFI_INVALID_PARAMETER;
+  assert_int_equal (Mock.Revoke->RevokeForBoot ("first reason", EFI_DEVICE_ERROR), EFI_SUCCESS);
+  assert_non_null (strstr (Mock.Serial, "Invalid Parameter"));
+  assert_int_equal (Mock.TaRevokes, 1);
+  AssertRefused ();
+  assert_string_equal (Field (Mock.StatusVariable, "revoked"), "first reason");
 }
 
 /** Tcg2Dxe's final measurements fail inside ExitBootServices: serial and OEMF only. **/
@@ -470,10 +525,12 @@ STATIC CONST START_ROW  mStartRows[] = {
   // A live session that could not be published is revoked, not failed.
   { 0, 0, { 0 }, { 0 }, NOMEM, 0, 0, 0, EFI_SUCCESS, 1, FALSE, TRUE, "unpublished" },
   { 0, 1, { TEEC_ERROR_ITEM_NOT_FOUND }, { TA }, NOMEM, 0, 0, 0, EFI_SUCCESS, 1, FALSE, FALSE, "failed" },
-  // No ExitBootServices callbacks: nothing starts. A failed second
-  // registration must not leave the first pointing into an unloaded image.
+  // No ExitBootServices callbacks or revocation event: nothing starts. A
+  // failed later registration must not leave earlier ones pointing into an
+  // unloaded image.
   { 0, 0, { 0 }, { 0 }, 0, NOMEM, 0, 0, NOMEM, 0, FALSE, FALSE, NULL },
   { 0, 0, { 0 }, { 0 }, 0, NOMEM, 2, 0, NOMEM, 0, FALSE, FALSE, NULL },
+  { 0, 0, { 0 }, { 0 }, 0, NOMEM, 3, 0, NOMEM, 0, FALSE, FALSE, NULL },
   // ReadyToBoot diagnostics are optional.
   { 0, 0, { 0 }, { 0 }, 0, 0, 0, NOMEM, EFI_SUCCESS, 1, TRUE, FALSE, "ok" },
 };
@@ -506,7 +563,7 @@ Start (
   assert_int_equal (Mock.Invocations, 0);
   if (EFI_ERROR (Row->Entry)) {
     assert_null (Mock.Protocol);
-    assert_int_equal (Mock.ClosedEvents, Row->EventFailCall == 2);
+    assert_int_equal (Mock.ClosedEvents, (Row->EventFailCall != 0) ? Row->EventFailCall - 1 : 0);
     return;
   }
 
@@ -788,11 +845,13 @@ AcpiStatusLifecycle (
   assert_string_equal (Field (TestAcpiStatusText (), "commands"), "2");
   assert_string_equal (Field (TestAcpiStatusText (), "failures"), "2");
   assert_string_equal (Field (TestAcpiStatusText (), "first-failure"), "0xFFFF0000/4");
+  // The lost session is revoked and held, recorded without a signal.
+  assert_string_equal (Field (TestAcpiStatusText (), "revoked"), "TPM transport failed");
+  assert_int_equal (Mock.RevokedSignals, 0);
 
-  Mock.CloseResult = TEEC_ERROR_BUSY;
   TestExitBootServices ();
-  assert_string_equal (Field (TestAcpiStatusText (), "stage"), "ebs-close");
-  assert_string_equal (Field (TestAcpiStatusText (), "close"), "0xFFFF000D");
+  assert_string_equal (Field (TestAcpiStatusText (), "stage"), "ebs-held");
+  assert_true (TestSessionStillOpen ());
   assert_int_equal (Mock.VariableWrites, Writes);
   assert_int_equal (Mock.ConsoleWrites, 0);
 }
@@ -840,11 +899,14 @@ main (
   STATIC HOST_TESTS  Tests;
 
   HOST_ROWS (&Tests, Response, Before, mResponseRows);
+  HOST_TEST (&Tests, TpmError, Before);
   HOST_TEST (&Tests, CommandContract, Before);
   HOST_TEST (&Tests, CapabilityConsumer, Before);
   HOST_ROWS (&Tests, Close, Before, mCloseRows);
   HOST_TEST (&Tests, CommandsUntilClose, Before);
   HOST_ROWS (&Tests, Revoke, Fresh, mRevokeRows);
+  HOST_TEST (&Tests, RevokeWithoutPool, Before);
+  HOST_TEST (&Tests, RevokeSignalFails, Before);
   HOST_TEST (&Tests, RevokeAtExitBootServices, Before);
   HOST_ROWS (&Tests, Start, Fresh, mStartRows);
   HOST_ROWS (&Tests, Probe, Fresh, mProbeRows);
