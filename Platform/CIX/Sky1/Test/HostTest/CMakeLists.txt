@@ -60,13 +60,23 @@ target_compile_options(sky1_host_flags INTERFACE
 # everything it references.
 target_link_options(sky1_host_flags INTERFACE -Wl,--gc-sections ${SKY1_SANITIZE})
 
-# Host implementations of the EDK2 base services production code links, plus
-# the real BasePrintLib with the platform's string limits.
+# Host memory, allocator, debug and timer services plus the real BasePrintLib
+# and pure BaseLib helpers with the platform's string limits. MdePkg's
+# BaseMemoryLib stays out: its SetMem shifts into the sign bit (UBSan).
+set(SKY1_BASELIB "${EDK_ROOT}/MdePkg/Library/BaseLib")
 add_library(sky1_host_support STATIC
   Common/HostSupport.c
   Common/HostBaseLib.c
   "${EDK_ROOT}/MdePkg/Library/BasePrintLib/PrintLib.c"
-  "${EDK_ROOT}/MdePkg/Library/BasePrintLib/PrintLibInternal.c")
+  "${EDK_ROOT}/MdePkg/Library/BasePrintLib/PrintLibInternal.c"
+  "${SKY1_BASELIB}/CheckSum.c"
+  "${SKY1_BASELIB}/DivU64x32Remainder.c"
+  "${SKY1_BASELIB}/LShiftU64.c"
+  "${SKY1_BASELIB}/Math64.c"
+  "${SKY1_BASELIB}/SafeString.c"
+  "${SKY1_BASELIB}/String.c"
+  "${SKY1_BASELIB}/SwapBytes16.c"
+  "${SKY1_BASELIB}/SwapBytes32.c")
 target_compile_definitions(sky1_host_support PRIVATE
   _PCD_GET_MODE_32_PcdMaximumAsciiStringLength=1000000
   _PCD_GET_MODE_32_PcdMaximumUnicodeStringLength=1000000)
