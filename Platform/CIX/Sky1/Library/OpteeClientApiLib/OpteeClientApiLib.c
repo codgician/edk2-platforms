@@ -468,10 +468,7 @@ OpteeClientApiInitialize (
   return Status;
 }
 
-//
-// FTPMDxe sends only these shapes: no parameters (open and revoke), and the
-// TPM command plus its in-place response buffer (submit).
-//
+// FTPMDxe sends no parameters (open, revoke) or command + response (submit).
 #define NO_PARAM_TYPES      TEEC_PARAM_TYPES (TEEC_NONE, TEEC_NONE, TEEC_NONE, TEEC_NONE)
 #define SUBMIT_PARAM_TYPES  TEEC_PARAM_TYPES (TEEC_MEMREF_TEMP_INPUT, TEEC_MEMREF_TEMP_INOUT, TEEC_NONE, TEEC_NONE)
 #define SUBMIT_REFS         2
@@ -611,23 +608,7 @@ GetMsgParams (
   return Result;
 }
 
-STATIC
-VOID
-FreeBounce (
-  IN PARAM_BOUNCE  *Bounce
-  )
-{
-  UINTN  Index;
-
-  for (Index = 0; Index < SUBMIT_REFS; Index++) {
-    OpteeShmFreeOwned (Bounce->Buffer[Index], OPTEE_SHM_CLIENT);
-  }
-}
-
-/**
-  Close Session through an argument the caller already owns, so the close
-  cannot fail for lack of shared memory. Arg must be zeroed past its header.
-**/
+/** Close through an owned, zeroed Arg, so the close cannot fail for lack of SHM. */
 STATIC
 TEEC_Result
 CloseWithArg (
@@ -841,7 +822,8 @@ TEEC_InvokeCommand (
     }
   }
 
-  FreeBounce (&Bounce);
+  OpteeShmFreeOwned (Bounce.Buffer[0], OPTEE_SHM_CLIENT);
+  OpteeShmFreeOwned (Bounce.Buffer[1], OPTEE_SHM_CLIENT);
   OpteeShmFreeOwned (Arg, OPTEE_SHM_CLIENT);
 Done:
   if (returnOrigin != NULL) {
