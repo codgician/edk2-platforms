@@ -447,9 +447,10 @@ int main (int Argc, char **Argv) {
     OPTEE_CLIENT_DIAGNOSTICS Diag;
     OpteeClientGetDiagnostics (&Diag);
     assert (Diag.Broken && Diag.BrokenCall == 4 && Diag.BrokenRpcs == 0);
-    assert (strstr (TestFirstDiagnostic, Diag.FirstCheck) != NULL && Diag.Rejects == 3);
+    assert (Diag.Rejects == 3);
     assert (Session.ctx == NULL && Session.session_id == 0);
     assert (mSmcCalls == 4);
+    TestExpectFirstCause ();
   } else if (strcmp (Argv[1], "partial") == 0) {
     // The response buffer cannot be allocated: the argument and command pages
     // are scrubbed and released, and nothing reaches the TA or the caller.
@@ -481,11 +482,12 @@ int main (int Argc, char **Argv) {
     OPTEE_CLIENT_DIAGNOSTICS Diag;
     OpteeClientGetDiagnostics (&Diag);
     assert (Diag.Broken && Diag.BrokenCall == 1 && Diag.BrokenRpcs == OPTEE_RPC_MAX_CALLS);
-    assert (strstr (TestFirstDiagnostic, Diag.FirstCheck) != NULL && Diag.Rejects == 1);
+    assert (Diag.Rejects == 1);
     assert (Diag.FirstValue == OPTEE_RPC_MAX_CALLS && Diag.FirstStatus == TEEC_ERROR_COMMUNICATION);
     assert (!OpteeShmIsOwned ((UINTN)TestPool + 4096, 0, OPTEE_SHM_RPC_ARG));
     assert (OpteeCallWithArg (Arg) == TEEC_ERROR_COMMUNICATION);
     assert (mSmcCalls == OPTEE_RPC_MAX_CALLS + 1);
+    TestExpectFirstCause ();
     OpteeShmFreeOwned (Arg, OPTEE_SHM_CLIENT);
   } else if (strcmp (Argv[1], "transport") == 0) {
     TEEC_Context Ctx = { 1 }; TEEC_Session Session = { &Ctx, 7 };

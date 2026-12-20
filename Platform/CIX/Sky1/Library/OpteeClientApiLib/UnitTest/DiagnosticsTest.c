@@ -80,8 +80,8 @@ int main (void) {
     OPTEE_CLIENT_DIAGNOSTICS Diag;
     OpteeClientGetDiagnostics (&Diag);
     assert (Diag.Rejects == 6 && !Diag.Broken);
-    assert (strstr (TestFirstDiagnostic, Diag.FirstCheck) != NULL);
     assert (Diag.FirstValue == 0 && Diag.FirstStatus == TEEC_ERROR_ITEM_NOT_FOUND);
+    TestExpectFirstCause ();
   }
   TestFini ();
   return 0;

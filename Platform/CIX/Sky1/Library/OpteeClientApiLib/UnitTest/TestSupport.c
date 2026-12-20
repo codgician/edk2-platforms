@@ -27,7 +27,9 @@ VOID TestClearDiagnostics (VOID) {
 }
 UINTN EFIAPI SerialPortWrite (UINT8 *Buffer, UINTN Size) {
   assert (Size < sizeof (TestDiagnostic));
-  assert (Size >= 2 && Buffer[Size - 2] == '\r' && Buffer[Size - 1] == '\n');
+  // Exactly one nonempty line.
+  assert (Size > 2 && Buffer[Size - 2] == '\r' && Buffer[Size - 1] == '\n');
+  assert (memchr (Buffer, '\r', Size - 2) == NULL && memchr (Buffer, '\n', Size - 2) == NULL);
   memcpy (TestDiagnostic, Buffer, Size);
   TestDiagnostic[Size] = 0;
   TestDiagnosticCount++;
@@ -38,6 +40,24 @@ UINTN EFIAPI SerialPortWrite (UINT8 *Buffer, UINTN Size) {
 VOID TestExpectReject (VOID) {
   assert (TestDiagnosticCount == 1);
   TestClearDiagnostics ();
+}
+VOID TestExpectFirstCause (VOID) {
+  OPTEE_CLIENT_DIAGNOSTICS Before;
+  OPTEE_CLIENT_DIAGNOSTICS After;
+  CHAR8 First[sizeof (TestFirstDiagnostic)];
+  ARM_SMC_ARGS Smc = { .Arg0 = OPTEE_SMC_RETURN_RPC_PREFIX | 0x1234 };
+  OpteeClientGetDiagnostics (&Before);
+  assert (Before.Rejects != 0 && Before.FirstCheck != NULL && Before.FirstCheck[0] != 0);
+  assert (strstr (TestFirstDiagnostic, Before.FirstCheck) != NULL);
+  memcpy (First, TestFirstDiagnostic, sizeof (First));
+  // A later rejection counts but changes neither the record nor the first line.
+  assert (!OpteeRpcHandle (&Smc));
+  TestExpectReject ();
+  OpteeClientGetDiagnostics (&After);
+  assert (After.Rejects == Before.Rejects + 1);
+  assert (After.FirstCheck == Before.FirstCheck && After.FirstValue == Before.FirstValue);
+  assert (After.FirstStatus == Before.FirstStatus);
+  assert (strcmp (First, TestFirstDiagnostic) == 0);
 }
 
 UINT8 TestPool[TEST_POOL_SIZE] __attribute__((aligned(65536)));

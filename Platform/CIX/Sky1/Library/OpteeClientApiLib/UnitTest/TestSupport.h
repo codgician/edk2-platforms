@@ -36,6 +36,9 @@ extern CHAR8 TestFirstDiagnostic[512];  // The first line since TestInit.
 VOID TestClearDiagnostics (VOID);
 // Exactly one serial line reported a rejection; its wording is not pinned.
 VOID TestExpectReject (VOID);
+// The first rejection names a nonempty check found in the first serial line,
+// and a later rejection leaves that record and line unchanged.
+VOID TestExpectFirstCause (VOID);
 
 VOID TestInit (VOID);
 VOID TestFini (VOID);
