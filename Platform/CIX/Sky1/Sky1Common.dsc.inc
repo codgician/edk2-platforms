@@ -304,13 +304,6 @@
   Tpm2DeviceLib|SecurityPkg/Library/Tpm2DeviceLibRouter/Tpm2DeviceLibRouterDxe.inf
   TpmPlatformHierarchyLib|SecurityPkg/Library/PeiDxeTpmPlatformHierarchyLibNull/PeiDxeTpmPlatformHierarchyLib.inf
 !endif
-  # Tcg2Dxe, DxeTpm2MeasureBootLib and the boot manager revoke a TPM whose
-  # PCR protection is unproven instead of stopping the boot.
-!if $(FTPM_SUPPORT) == TRUE
-  Tpm2RevokeLib|Platform/CIX/Sky1/Library/FtpmRevokeLib/FtpmRevokeLib.inf
-!else
-  Tpm2RevokeLib|SecurityPkg/Library/Tpm2RevokeLibNull/Tpm2RevokeLibNull.inf
-!endif
 
   # Library for Vendor Guid Variable Sync From Flash
   CixGPNVLib|Platform/CIX/Sky1/Library/CixGPNVLib/CixGPNVLib.inf
@@ -766,7 +759,7 @@
       NULL|SecurityPkg/Library/DxeTpm2MeasureBootLib/DxeTpm2MeasureBootLib.inf
 !endif
     <PcdsFixedAtBuild>
-      # DxeTpm2MeasureBootLib reports recovery caps on the SerialDxe UART.
+      # DxeTpm2MeasureBootLib reports revocations on the SerialDxe UART.
       gEfiMdeModulePkgTokenSpaceGuid.PcdSerialRegisterBase|0x040D0000
   }
   SecurityPkg/VariableAuthenticated/SecureBootConfigDxe/SecureBootConfigDxe.inf
@@ -1012,7 +1005,7 @@
     <LibraryClasses>
 !if $(FTPM_SUPPORT) == TRUE
       # BDS must still run when FTPMDxe fails to publish its protocol.
-      Tpm2DeviceLib|Platform/CIX/Sky1/Drivers/FTPMDxe/ResidentTpm2DeviceLib/OptionalFtpmDeviceLib.inf
+      Tpm2DeviceLib|Platform/CIX/Sky1/Library/FTpmDeviceLib/OptionalFtpmDeviceLib.inf
 !endif
     <PcdsFixedAtBuild>
       # TPM diagnostics must match SerialDxe, not the vendor DEBUG UART.
@@ -1108,9 +1101,6 @@ ShellPkg/DynamicCommand/HttpDynamicCommand/HttpDynamicCommand.inf {
 
 !if $(DTPM_SUPPORT) == TRUE || $(FTPM_SUPPORT) == TRUE
   Platform/CIX/Sky1/Drivers/FTPMDxe/FTPMProtocol.inf {
-    <LibraryClasses>
-      # Installation-error capping must not depend on the unpublished protocol.
-      Tpm2DeviceLib|Platform/CIX/Sky1/Drivers/FTPMDxe/ResidentTpm2DeviceLib/ResidentTpm2DeviceLib.inf
     <PcdsFixedAtBuild>
       gEfiMdeModulePkgTokenSpaceGuid.PcdSerialRegisterBase|0x040D0000
   }
@@ -1118,8 +1108,7 @@ ShellPkg/DynamicCommand/HttpDynamicCommand/HttpDynamicCommand.inf {
     <LibraryClasses>
       HashLib|SecurityPkg/Library/HashLibBaseCryptoRouter/HashLibBaseCryptoRouterDxe.inf
       NULL|SecurityPkg/Library/Tpm2DeviceLibDTpm/Tpm2InstanceLibDTpm.inf
-      # Link every bank the fTPM implements: Tcg2Dxe caps PCRs 0-7 and stops
-      # measuring when an active bank has no hash instance.
+      # Link every bank the fTPM implements, so that every active bank is measured.
       NULL|SecurityPkg/Library/HashInstanceLibSha1/HashInstanceLibSha1.inf
       NULL|SecurityPkg/Library/HashInstanceLibSha256/HashInstanceLibSha256.inf
       NULL|SecurityPkg/Library/HashInstanceLibSha384/HashInstanceLibSha384.inf

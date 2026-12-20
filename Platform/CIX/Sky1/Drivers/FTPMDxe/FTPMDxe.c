@@ -7,12 +7,12 @@
   its session after Tcg2Dxe has recorded the ExitBootServices events, so the
   OS can open the same instance and observe the PCRs firmware extended.
   A TA that fails the start-up self-test query is never published as usable,
-  and is revoked for the rest of the boot; see ProbeFtpm. Any component that
-  cannot prove PCR protection later revokes it the same way instead of
-  stopping the boot (FTPM_INIT_PROTOCOL.Revoke, Tpm2RevokeLib): the TA
-  refuses every later command and session, the transport refuses every
-  later command, and the session is held through ExitBootServices, so the
-  OS cannot use it either; see RevokeForBoot.
+  and is revoked for the rest of the boot; see ProbeFtpm. Any later TPM or
+  measurement fault revokes it the same way instead of stopping the boot
+  (EDKII_TPM2_REVOKE_PROTOCOL): the TA refuses every later command and
+  session, the transport refuses every later command, and the session is
+  held through ExitBootServices, so the OS cannot use it either; Tcg2Dxe
+  then reports the TPM absent. See RevokeForBoot.
 
   The outcome is published in the volatile variable FtpmStatus under
   gCixFtpmInitProtocolGuid, readable from the OS for diagnostics. From
@@ -41,9 +41,8 @@
 #include <Protocol/FTPMInitProtocol.h>
 #include <Protocol/AcpiSystemDescriptionTable.h>
 #include <Protocol/AcpiTable.h>
+#include <Protocol/Tpm2Revoke.h>
 #include "../../Library/OpteeClientApiLib/OpteeClientDiagnostics.h"
-#include <Library/Tpm2CommandLib.h>
-#include "../../Library/PlatformBootManagerLib/TpmBootCap.h"
 
 //
 // fTPM TA command: [in] memref[0] TPM command, [in/out] memref[1] response.
@@ -738,10 +737,11 @@ FtpmSubmitCommand (
 }
 
 /**
-  Revoke the TPM for the rest of this boot; see FTPM_REVOKE. One-way: the
-  first reason is kept. Safe in ExitBootServices notifications: the TA call
-  uses the client's static resources, and from BeforeExitBootServices on
-  only serial and OEMF diagnostics are written.
+  Revoke the TPM for the rest of this boot; see EDKII_TPM2_REVOKE_PROTOCOL.
+  One-way: the first reason is kept. Safe in ExitBootServices notifications:
+  the TA call uses the client's static resources, and from
+  BeforeExitBootServices on only serial and OEMF diagnostics are written and
+  Tcg2Dxe, the only revoker left, reports its own revocation.
 
   An instance that already died (TEE_ERROR_TARGET_DEAD) cannot be told to
   refuse: OP-TEE destroyed it, and an OS that runs tee-supplicant with the
@@ -765,8 +765,7 @@ RevokeForBoot (
     return;
   }
 
-  // The transport, including the resident cap path, refuses from now on;
-  // OnExitBootServices holds the session.
+  // The transport refuses from now on; OnExitBootServices holds the session.
   mRevoked       = TRUE;
   mSessionUsable = FALSE;
   AsciiSPrint (mRevokeReason, sizeof (mRevokeReason), "%a", Reason);
@@ -797,6 +796,7 @@ RevokeForBoot (
   ReportDecision (Decision, Status, FALSE, mBootServicesExiting);
   if (!mBootServicesExiting) {
     PublishStatus ();
+    EfiEventGroupSignal (&gEdkiiTpm2RevokedEventGroupGuid);
   }
 
   UpdateAcpiStatus (NULL);
@@ -806,9 +806,8 @@ STATIC
 EFI_STATUS
 EFIAPI
 FtpmRevoke (
-  IN FTPM_INIT_PROTOCOL  *This,
-  IN CONST CHAR8         *Reason,
-  IN EFI_STATUS          Status
+  IN CONST CHAR8  *Reason,
+  IN EFI_STATUS   Status
   )
 {
   RevokeForBoot (Reason, Status);
@@ -820,22 +819,12 @@ STATIC FTPM_INIT_PROTOCOL  mFtpmProtocol = {
   FtpmOpenSession,
   FtpmGetStatus,
   FtpmSubmitCommand,
-  FtpmReportStartFailure,
-  FtpmRevoke
+  FtpmReportStartFailure
 };
 
-/** Private transport used only by this module's pre-publication cap. **/
-EFI_STATUS
-EFIAPI
-FtpmResidentSubmitCommand (
-  IN UINT32      InputSize,
-  IN UINT8       *Input,
-  IN OUT UINT32  *OutputSize,
-  OUT UINT8      *Output
-  )
-{
-  return FtpmSubmitCommand (&mFtpmProtocol, InputSize, Input, OutputSize, Output);
-}
+STATIC EDKII_TPM2_REVOKE_PROTOCOL  mRevokeProtocol = {
+  FtpmRevoke
+};
 
 /**
   Runs before DXE Core accepts the OS memory-map key, so before Tcg2Dxe's
@@ -920,8 +909,7 @@ OnReadyToBoot (
   TEE_ERROR_TARGET_DEAD from the TEE means the TA panicked while it was being
   created and the core destroyed the instance; the next open loads it again
   from FV. Only that failure is retried, a bounded number of times. This
-  runs before FTPM_INIT_PROTOCOL is published and before the resident cap
-  transport can be used, so no TPM command, and in particular no
+  runs before FTPM_INIT_PROTOCOL is published, so no TPM command, and in particular no
   measurement, has reached any instance of the TA.
 **/
 STATIC
@@ -984,8 +972,8 @@ OpenFtpmSession (
 
   Every later command takes the same path. A TA whose replies fail the frame
   checks (upstream optee_ftpm leaves the response size at capacity), or whose
-  TPM is in failure mode, fails them all: Tcg2Dxe could then neither measure
-  nor cap PCRs. Such a session is revoked instead (RevokeForBoot), so the
+  TPM is in failure mode, fails them all: Tcg2Dxe could not measure.
+  Such a session is revoked instead (RevokeForBoot), so the
   TPM reads as failed and the boot manager warns and continues; the OS
   cannot use a TPM that measured nothing.
 **/
@@ -1064,7 +1052,6 @@ FtpmDxeEntryPoint (
   EFI_STATUS   Status;
   EFI_HANDLE   Handle;
   EFI_EVENT    Event;
-  EFI_STATUS   CapStatus;
 
   // Never open the single-session TA without installed handoff handlers.
   Status = gBS->CreateEventEx (
@@ -1122,24 +1109,18 @@ FtpmDxeEntryPoint (
                                                    &Handle,
                                                    &gCixFtpmInitProtocolGuid,
                                                    &mFtpmProtocol,
+                                                   &gEdkiiTpm2RevokeProtocolGuid,
+                                                   &mRevokeProtocol,
                                                    NULL
                                                    );
   if (EFI_ERROR (Status)) {
     mPublishStatus = Status;
-    if (mSessionUsable) {
-      ReportDecision ("protocol installation failed, capping PCRs 0-7", Status, FALSE, FALSE);
-      CapStatus = PlatformTpmCapPcrs ();
-      if (EFI_ERROR (CapStatus)) {
-        ReportDecision ("PCR cap unproven", CapStatus, FALSE, FALSE);
-        RevokeForBoot ("PCR cap unproven after protocol installation failed", CapStatus);
-      } else {
-        ReportDecision ("PCRs 0-7 capped, continuing without TPM protocol", EFI_SUCCESS, FALSE, FALSE);
-      }
-    }
+    ReportDecision ("protocol installation failed, TPM unavailable", Status, FALSE, FALSE);
     // Keep the live session, client records and EBS code resident. Do not
     // finalize: an unconfirmed close/cache drain cannot release SHM.
-    mSessionUsable = FALSE;
-    ReportDecision ("protocol installation failed, TPM unavailable", Status, FALSE, FALSE);
+    if (mSessionUsable) {
+      RevokeForBoot ("protocol installation failed", Status);
+    }
   }
 
   return EFI_SUCCESS;

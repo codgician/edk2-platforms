@@ -28,8 +28,6 @@
 [Sources]
   PlatformBm.c
   PlatformBm.h
-  TpmFailureDigest.h
-  TpmBootCap.h
 
 [Packages]
   EmbeddedPkg/EmbeddedPkg.dec
@@ -59,9 +57,7 @@
   UefiRuntimeServicesTableLib
   PostCodeLib
   Tcg2PhysicalPresenceLib
-  Tpm2CommandLib
   Tpm2DeviceLib
-  Tpm2RevokeLib
   TpmPlatformHierarchyLib
 
 [FeaturePcd]
@@ -120,6 +116,7 @@
   gEfiSerialIoProtocolGuid
   gEfiSimpleTextInProtocolGuid
   gEfiTcg2ProtocolGuid
+  gEdkiiTpm2RevokeProtocolGuid                                        ## SOMETIMES_CONSUMES
   gEfiPciRootBridgeIoProtocolGuid
   gEfiSimpleFileSystemProtocolGuid
   gEsrtManagementProtocolGuid

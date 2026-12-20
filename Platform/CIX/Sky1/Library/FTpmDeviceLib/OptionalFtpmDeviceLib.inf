@@ -13,7 +13,7 @@
   LIBRARY_CLASS                  = Tpm2DeviceLib|DXE_DRIVER
 
 [Sources]
-  ../../../Library/FTpmDeviceLib/FTpmDeviceLib.c
+  FTpmDeviceLib.c
 
 [Packages]
   MdeModulePkg/MdeModulePkg.dec

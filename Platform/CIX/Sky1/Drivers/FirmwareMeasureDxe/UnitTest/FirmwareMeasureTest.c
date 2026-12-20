@@ -251,7 +251,7 @@ MeasurementFailureStops (
   void  **State
   )
 {
-  // Tcg2Dxe caps PCRs 0-7 on this failure; later extends would be refused.
+  // Tcg2Dxe revokes the TPM on this failure; later extends would be refused.
   InstallHobs (2);
   mMeasureStatus = EFI_DEVICE_ERROR;
   assert_int_equal (FirmwareMeasureDxeEntryPoint (NULL, NULL), EFI_DEVICE_ERROR);
