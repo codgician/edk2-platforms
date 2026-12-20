@@ -159,6 +159,8 @@ RevokeForBoot (
   )
 {
   assert_true (EFI_ERROR (Status));
+  // FTPMDxe reports the reason; an empty one names nothing.
+  assert_true (Reason != NULL && Reason[0] != 0);
   At (&m.Revoke);
   m.RevokeCount++;
   if (!EFI_ERROR (m.Row->Revoke) && (m.Failure.RevokeReason == NULL)) {
@@ -633,7 +635,7 @@ Gate (
     assert_non_null (strstr (Red[Sink], "*** WARNING: the firmware TPM failed"));
     assert_non_null (strstr (Red[Sink], "This boot is NOT measured"));
     assert_true (Row->Detail == NULL || strstr (Red[Sink], Row->Detail) != NULL);
-    assert_true (m.RevokeReason == NULL || strstr (Red[Sink], m.RevokeReason) != NULL);
+    assert_true (m.RevokeReason == NULL || (m.RevokeReason[0] != 0 && strstr (Red[Sink], m.RevokeReason) != NULL));
   }
 }
 
@@ -641,12 +643,13 @@ Gate (
 #define CONFIGURED  .Tcg2Locate = EFI_NOT_FOUND, .UseTpm = EFI_DEVICE_ERROR
 #define TA_DIED     .Failure = { EFI_SUCCESS, TEEC_ERROR_TARGET_DEAD, TEEC_ORIGIN_TEE, 3 }
 #define REVOKED     .Revoked = TRUE, .Warned = TRUE
+#define LOCK_FAILED .Hierarchy = EFI_DEVICE_ERROR, .Detail = "revoked for this boot: hierarchy protection failed"
 
 STATIC CONST GATE_ROW  mRows[] = {
   // A healthy TPM: PP and the lock, nothing to warn about.
   { HEALTHY, .Pp = TRUE },
   // Hierarchy protection fails, as it does for a TPM FTPMDxe stopped serving.
-  { HEALTHY, .Hierarchy = EFI_DEVICE_ERROR, .Pp = TRUE, REVOKED },
+  { HEALTHY, LOCK_FAILED, .Pp = TRUE, REVOKED },
   // FTPMDxe revoked first: the warning names its reason.
   { .Failure = { .RevokeReason = "measurement failed" }, .Hierarchy = EFI_DEVICE_ERROR, .Pp = TRUE, REVOKED,
     .Detail = "measurement failed" },
@@ -656,7 +659,7 @@ STATIC CONST GATE_ROW  mRows[] = {
   // A pending request joins every console first; a TPM failing the lock
   // after it still revokes and warns.
   { HEALTHY, .Confirm = TRUE, .Pp = TRUE },
-  { HEALTHY, .Confirm = TRUE, .Hierarchy = EFI_DEVICE_ERROR, .Pp = TRUE, REVOKED },
+  { HEALTHY, .Confirm = TRUE, LOCK_FAILED, .Pp = TRUE, REVOKED },
   { HEALTHY, .Confirm = TRUE, .Serial = EFI_NOT_FOUND, .Pp = TRUE },
   { HEALTHY, .Confirm = TRUE, .SerialPartial = TRUE, .Pp = TRUE },
   // Tcg2 is installed but cannot be queried.

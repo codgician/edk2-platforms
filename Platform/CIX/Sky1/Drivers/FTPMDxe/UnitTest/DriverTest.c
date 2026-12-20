@@ -229,7 +229,9 @@ ClientBroken (
 
   assert_int_equal (TestUsable (), !Row->Broken);
   assert_int_equal (Mock.RevokedSignals, Row->Broken);
-  assert_int_equal (Mock.TaRevokes, Row->Broken);
+  // A broken client cannot tell the TA: the revocation records its refusal.
+  assert_int_equal (Mock.TaRevokes, 0);
+  assert_string_equal (Field (Mock.StatusVariable, "ta-revoke"), Row->Broken ? "0xFFFF0006/1" : "-");
 
   // A lost session is refused before the client; a healthy one is retried.
   Calls = Mock.Invocations + Mock.TaRevokes;
@@ -239,6 +241,13 @@ ClientBroken (
   TestExitBootServices ();
   assert_string_equal (Field (TestAcpiStatusText (), "stage"), Row->Broken ? "ebs-held" : "ebs-close");
   assert_int_equal (Mock.RevokedSignals, Row->Broken);
+  if (Row->Broken) {
+    assert_string_equal (Field (TestAcpiStatusText (), "client-broken"), "1");
+    assert_string_equal (Field (TestAcpiStatusText (), "ta-revoke"), "0xFFFF0006/1");
+    assert_string_equal (Field (TestAcpiStatusText (), "held"), "1");
+    assert_string_equal (Field (TestAcpiStatusText (), "revoked"), "TPM transport failed");
+    assert_string_equal (Field (TestAcpiStatusText (), "closes"), "0");
+  }
 }
 
 /** A well-framed TPM error is the caller's to handle, not a transport fault. **/
@@ -844,7 +853,8 @@ UpstreamContractWithoutProbe (
 
 /**
   One compatibility example per shipped status format, FtpmStatus and OEMF:
-  every field, a revoked dead TA with a reason too long for the record.
+  every field, a broken client refusing the TA revocation, with a reason
+  too long for the record.
 **/
 STATIC void
 StatusFormats (
@@ -862,8 +872,6 @@ StatusFormats (
   Mock.InvokeResult = TEEC_ERROR_GENERIC;
   assert_int_equal (Submit (&Size), EFI_DEVICE_ERROR);
   Mock.ClientDiagnostics = (OPTEE_CLIENT_DIAGNOSTICS){ "RPC loop bound", 1024, TEEC_ERROR_COMMUNICATION, 1, TRUE, 37, 1024 };
-  Mock.TaRevokeResult    = TEEC_ERROR_TARGET_DEAD;
-  Mock.TaRevokeOrigin    = TEEC_ORIGIN_TEE;
   TestReadyToBoot ();
   assert_int_equal (Mock.Revoke->RevokeForBoot (Reason, EFI_DEVICE_ERROR), EFI_SUCCESS);
   assert_int_equal (Mock.Protocol->ReportStartFailure (Mock.Protocol, &(FTPM_START_FAILURE){ 0 }), EFI_SUCCESS);
@@ -872,7 +880,7 @@ StatusFormats (
     sizeof (Expected),
     "client=Success open=0x0/4 session=open commands=1 failures=1 last-failure=0xFFFF0000/4 "
     "open-attempts=1 opens=0x0/4 start=ok warned=1 probe=0x0/4/0x0 probe-data=- held=1 "
-    "revoked=\"%s\" ta-revoke=0xFFFF3024/3 ta=dead\r\n",
+    "revoked=\"%s\" ta-revoke=0xFFFF0006/1\r\n",
     Kept
     );
   assert_string_equal (Mock.StatusVariable, Expected);
@@ -884,7 +892,7 @@ StatusFormats (
     "closes=0 close=0x0 client-broken=1 broken-call=37 broken-rpcs=1024 "
     "rejects=1 first-reject=\"RPC loop bound\" value=0x400 status=0xFFFF000E "
     "open-attempts=1 opens=0x0/4 start=ok warned=1 probe=0x0/4/0x0 probe-data=- held=1 "
-    "revoked=\"%s\" ta-revoke=0xFFFF3024/3 ta=dead\n",
+    "revoked=\"%s\" ta-revoke=0xFFFF0006/1\n",
     Kept
     );
   assert_string_equal (TestAcpiStatusText (), Expected);

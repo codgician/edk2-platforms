@@ -75,7 +75,7 @@ typedef struct {
   UINTN                       StalledMicroseconds;
   UINTN                       Probes;
   UINTN                       Invocations;    ///< TPM commands, probe excluded.
-  UINTN                       TaRevokes;
+  UINTN                       TaRevokes;      ///< Revocations that reached the TA.
   UINTN                       CheckedCloses;
   BOOLEAN                     CloseSawRevokedReadiness;
   UINTN                       ClosedEvents;

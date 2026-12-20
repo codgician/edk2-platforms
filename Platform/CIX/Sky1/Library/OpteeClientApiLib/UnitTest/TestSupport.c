@@ -46,9 +46,16 @@ VOID TestExpectFirstCause (VOID) {
   OPTEE_CLIENT_DIAGNOSTICS After;
   CHAR8 First[sizeof (TestFirstDiagnostic)];
   ARM_SMC_ARGS Smc = { .Arg0 = OPTEE_SMC_RETURN_RPC_PREFIX | 0x1234 };
+  CONST CHAR8 *Prefix = "TPM OpteeClient: ";
+  CONST CHAR8 *Label = TestFirstDiagnostic + strlen (Prefix);
+  CONST CHAR8 *End;
   OpteeClientGetDiagnostics (&Before);
   assert (Before.Rejects != 0 && Before.FirstCheck != NULL && Before.FirstCheck[0] != 0);
-  assert (strstr (TestFirstDiagnostic, Before.FirstCheck) != NULL);
+  // The stored label is exactly the line's check field.
+  assert (strncmp (TestFirstDiagnostic, Prefix, strlen (Prefix)) == 0);
+  End = strstr (Label, " value=");
+  assert (End != NULL && (size_t)(End - Label) == strlen (Before.FirstCheck));
+  assert (strncmp (Label, Before.FirstCheck, (size_t)(End - Label)) == 0);
   memcpy (First, TestFirstDiagnostic, sizeof (First));
   // A later rejection counts but changes neither the record nor the first line.
   assert (!OpteeRpcHandle (&Smc));
