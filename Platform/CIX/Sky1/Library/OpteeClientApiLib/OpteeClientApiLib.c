@@ -699,7 +699,8 @@ TEEC_OpenSession (
   UuidToOctets (destination, (UINT8 *)&Arg->Params[0].U.Value);
   Arg->Params[1].Attr      = OPTEE_MSG_ATTR_TYPE_VALUE_INPUT | OPTEE_MSG_ATTR_META;
   Arg->Params[1].U.Value.C = TEEC_LOGIN_PUBLIC;
-  SetMsgParams (operation, &Arg->Params[2], &Bounce);
+  // CheckShape admitted no parameters: the zeroed slots stay NONE.
+  ZeroMem (&Bounce, sizeof (Bounce));
   Origin = TEEC_ORIGIN_COMMS;
   Result = OpteeCallWithArg (Arg);
   if (Result == TEEC_SUCCESS) {
