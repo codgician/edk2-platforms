@@ -629,8 +629,9 @@ STATIC CONST GATE_ROW  mRows[] = {
   { CONFIGURED, TA_DIED, .Warned = TRUE, .Detail = "0xFFFF3024" },
   { CONFIGURED, .Failure = { EFI_UNSUPPORTED }, .Warned = TRUE, .Detail = "Unsupported" },
   { CONFIGURED, .FtpmLocate = EFI_NOT_FOUND, .RevokeLocate = EFI_NOT_FOUND, .Warned = TRUE },
-  // A usable transport is a detected TPM.
+  // A usable transport is a detected TPM, whether Tcg2 is missing or reports none.
   { .Tcg2Locate = EFI_NOT_FOUND, .Failure = { EFI_SUCCESS, TEEC_SUCCESS }, REVOKED },
+  { .Tcg2Absent = TRUE, .Failure = { EFI_SUCCESS, TEEC_SUCCESS }, REVOKED },
   // Tcg2Dxe revoked the TPM and reports it absent: warn with its reason,
   // leave pending PP requests and the hierarchy alone, never revoke again.
   { .Tcg2Absent = TRUE, .Confirm = TRUE, .UseTpm = EFI_DEVICE_ERROR,

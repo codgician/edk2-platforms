@@ -1068,13 +1068,11 @@ PlatformTpmRevoke (
   intentional unmeasured boot. The built-in fTPM is configured whenever it is
   compiled in and the TPM 2.0 instance is not deselected; then this is a
   failure, reported on every local console before any third-party code runs.
-
-  @param[in] Tcg2Missing  No Tcg2 protocol exists, so nobody revoked a live TPM.
 **/
 STATIC
 VOID
 PlatformTpmUnavailable (
-  IN BOOLEAN  Tcg2Missing
+  VOID
   )
 {
   EFI_STATUS  Status;
@@ -1094,9 +1092,9 @@ PlatformTpmUnavailable (
   }
 
   Status = Tpm2RequestUseTpm ();
-  if (Tcg2Missing && !EFI_ERROR (Status)) {
-    // A live transport is a detected TPM.
-    PlatformTpmRevoke ("fTPM live without Tcg2", EFI_NOT_STARTED);
+  if (!EFI_ERROR (Status)) {
+    // A live transport is a detected TPM that Tcg2 does not measure with.
+    PlatformTpmRevoke ("fTPM live without a Tcg2 TPM", EFI_NOT_STARTED);
     return;
   }
 
@@ -1127,7 +1125,7 @@ PlatformTpmBootGate (
 
   Status = gBS->LocateProtocol (&gEfiTcg2ProtocolGuid, NULL, (VOID **)&Tcg2);
   if (Status == EFI_NOT_FOUND) {
-    PlatformTpmUnavailable (TRUE);
+    PlatformTpmUnavailable ();
     return;
   }
 
@@ -1143,7 +1141,7 @@ PlatformTpmBootGate (
   }
 
   if (!Capability.TPMPresentFlag) {
-    PlatformTpmUnavailable (FALSE);
+    PlatformTpmUnavailable ();
     return;
   }
 
