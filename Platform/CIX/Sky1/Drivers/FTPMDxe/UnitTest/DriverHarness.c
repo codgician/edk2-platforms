@@ -5,92 +5,27 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
-#include <stdio.h>
 #include "DriverHarness.h"
-#include <setjmp.h>
 #include <Library/PrintLib.h>
 #include <Library/UefiLib.h>
 #include <Library/SerialPortLib.h>
 
 #include "../FTPMDxe.c"
 
-EFI_GUID                     gOpteeFtpmTaGuid;
-EFI_GUID                     gCixFtpmInitProtocolGuid = CIX_FTPM_INIT_PROTOCOL_GUID;
-EFI_GUID                     gEdkiiTpm2RevokeProtocolGuid    = EDKII_TPM2_REVOKE_PROTOCOL_GUID;
-EFI_GUID                     gEdkiiTpm2RevokedEventGroupGuid = EDKII_TPM2_REVOKED_EVENT_GROUP_GUID;
-EDKII_TPM2_REVOKE_PROTOCOL   *TestRevoke;
-UINTN                        TestRevokedSignals;
-EFI_GUID                     gEfiEventBeforeExitBootServicesGuid;
-EFI_GUID                     gEfiEventExitBootServicesGuid;
-EFI_GUID                     gEfiAcpiTableProtocolGuid = EFI_ACPI_TABLE_PROTOCOL_GUID;
-EFI_GUID                     gEfiAcpiSdtProtocolGuid   = EFI_ACPI_SDT_PROTOCOL_GUID;
-OPTEE_CLIENT_DIAGNOSTICS     TestClientDiagnostics;
-EFI_STATUS                   TestAcpiLocateResult;
-EFI_STATUS                   TestAcpiInstallResult;
-BOOLEAN                      TestAcpiCopyHidden;
-UINTN                        TestAcpiUninstalls;
-CHAR8                        TestStatusVariable[512];
-BOOLEAN                      TestSizeAtCapacity;
-TEEC_Result                  TestProbeInvokeResult;
-UINT32                       TestProbeResponseCode;
-UINT32                       TestProbeTestResult;
-UINT8                        TestProbeData[16];
-UINT16                       TestProbeDataSize;
-UINT16                       TestProbeDataSizeSkew;
-UINTN                        TestProbes;
-TEEC_Result                  TestTaRevokeResult;
-UINT32                       TestTaRevokeOrigin;
-UINTN                        TestTaRevokes;
-BOOLEAN                      TestRevokeDuringCommand;
-STATIC EFI_SYSTEM_TABLE      mSystemTable;
-EFI_SYSTEM_TABLE             *gST = &mSystemTable;
-STATIC EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL mConOut;
-STATIC EFI_EVENT_NOTIFY      mReadyCallback;
-CHAR8                        TestSerial[4096];
-UINTN                        TestConsoleWrites;
-EFI_STATUS                   TestClientResult;
-EFI_STATUS                   TestReadyEventResult;
-UINTN                        TestClosedEvents;
-STATIC EFI_BOOT_SERVICES     mBootServices;
-STATIC EFI_RUNTIME_SERVICES  mRuntimeServices;
-EFI_BOOT_SERVICES            *gBS = &mBootServices;
-EFI_RUNTIME_SERVICES         *gRT = &mRuntimeServices;
+EFI_GUID  gOpteeFtpmTaGuid;
+EFI_GUID  gCixFtpmInitProtocolGuid             = CIX_FTPM_INIT_PROTOCOL_GUID;
+EFI_GUID  gEdkiiTpm2RevokeProtocolGuid         = EDKII_TPM2_REVOKE_PROTOCOL_GUID;
+EFI_GUID  gEdkiiTpm2RevokedEventGroupGuid      = EDKII_TPM2_REVOKED_EVENT_GROUP_GUID;
+EFI_GUID  gEfiEventBeforeExitBootServicesGuid;
+EFI_GUID  gEfiEventExitBootServicesGuid;
+EFI_GUID  gEfiAcpiTableProtocolGuid            = EFI_ACPI_TABLE_PROTOCOL_GUID;
+EFI_GUID  gEfiAcpiSdtProtocolGuid              = EFI_ACPI_SDT_PROTOCOL_GUID;
 
-FTPM_INIT_PROTOCOL       *TestProtocol;
-UINT8                    TestResponse[TEST_TPM_MAX];
-UINTN                    TestResponseBytes;
-UINTN                    TestReturnedSize;
-TEEC_Result              TestInvokeResult;
-TEEC_Result              TestCloseResult;
-TEEC_Result              TestOpenResult;
-BOOLEAN                  TestCloseSawReadinessRevoked;
-UINT32                   TestLastDiagnosticCommands;
-UINT32                   TestLastDiagnosticFailures;
-EFI_STATUS               TestEventResult;
-UINTN                    TestEventFailCall;
-UINTN                    TestEventCalls;
-TEEC_Result              TestOpenScript[TEST_OPEN_SCRIPT_MAX];
-UINT32                   TestOpenScriptOrigin[TEST_OPEN_SCRIPT_MAX];
-UINTN                    TestOpenScriptLength;
-UINTN                    TestOpenCalls;
-UINTN                    TestStallCalls;
-UINTN                    TestStalledMicroseconds;
-BOOLEAN                  TestSerialOnly;
-UINTN                    TestInvocations;
-EFI_STATUS               TestInstallResult;
-UINTN                    TestCheckedCloses;
-UINTN                    TestVariableWrites;
-BOOLEAN                  TestAtEbs;
-BOOLEAN                  TestHalted;
-BOOLEAN                  TestCheckZeroResponse;
-UINT8                    *TestCallerOutput;
-UINT8                    *TestSavedCommand;
-UINT8                    *TestSavedResponse;
-UINTN                    TestSavedCommandSize;
-UINTN                    TestSavedResponseSize;
-STATIC EFI_EVENT_NOTIFY  mEbsCallback;
-STATIC EFI_EVENT_NOTIFY  mBeforeEbsCallback;
-STATIC BOOLEAN           mBeforeEbsSignaled;
+TEST_MOCK                    Mock;
+STATIC EFI_EVENT_NOTIFY      mReadyCallback;
+STATIC EFI_EVENT_NOTIFY      mEbsCallback;
+STATIC EFI_EVENT_NOTIFY      mBeforeEbsCallback;
+STATIC BOOLEAN               mBeforeEbsSignaled;
 
 /** From BeforeExitBootServices on, variable and protocol services are off limits. **/
 STATIC
@@ -99,7 +34,7 @@ InEbsPath (
   VOID
   )
 {
-  return TestAtEbs || mBeforeEbsSignaled;
+  return Mock.AtEbs || mBeforeEbsSignaled;
 }
 
 VOID
@@ -139,14 +74,12 @@ MockSetVariable (
 {
   TestRequire (!InEbsPath ());
   TestRequire (Attributes == (EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS));
-  TestRequire (Size != 0 && Size < sizeof (TestStatusVariable));
+  TestRequire (Size != 0 && Size < sizeof (Mock.StatusVariable));
   TestRequire (memcmp (Name, FTPM_STATUS_VARIABLE, sizeof (FTPM_STATUS_VARIABLE)) == 0);
   TestRequire (Guid == &gCixFtpmInitProtocolGuid);
-  TestLastDiagnosticCommands = mCommands;
-  TestLastDiagnosticFailures = mFailures;
-  TestVariableWrites++;
-  memcpy (TestStatusVariable, Data, Size);
-  TestStatusVariable[Size] = 0;
+  Mock.VariableWrites++;
+  memcpy (Mock.StatusVariable, Data, Size);
+  Mock.StatusVariable[Size] = 0;
   return EFI_SUCCESS;
 }
 
@@ -161,24 +94,18 @@ MockCreateEventEx (
   )
 {
   EFI_STATUS  Status;
+  BOOLEAN     Before;
 
-  TestRequire (!TestAtEbs && Tpl == TPL_CALLBACK && Type == EVT_NOTIFY_SIGNAL);
-  TestRequire (Group == &gEfiEventBeforeExitBootServicesGuid || Group == &gEfiEventExitBootServicesGuid);
-  TestEventCalls++;
-  Status = ((TestEventFailCall == 0) || (TestEventFailCall == TestEventCalls)) ? TestEventResult : EFI_SUCCESS;
-  if (Group == &gEfiEventBeforeExitBootServicesGuid) {
-    if (!EFI_ERROR (Status)) {
-      mBeforeEbsCallback = Notify;
-      *Event             = (EFI_EVENT)(UINTN)3;
-    }
-
-    return Status;
-  }
-
+  TestRequire (!Mock.AtEbs && Tpl == TPL_CALLBACK && Type == EVT_NOTIFY_SIGNAL);
+  Before = (Group == &gEfiEventBeforeExitBootServicesGuid);
+  TestRequire (Before || Group == &gEfiEventExitBootServicesGuid);
+  Mock.EventCalls++;
+  Status = ((Mock.EventFailCall == 0) || (Mock.EventFailCall == Mock.EventCalls)) ? Mock.EventResult : EFI_SUCCESS;
   if (!EFI_ERROR (Status)) {
-    mEbsCallback = Notify;
-    *Event       = (EFI_EVENT)(UINTN)1;
+    *(Before ? &mBeforeEbsCallback : &mEbsCallback) = Notify;
+    *Event = (EFI_EVENT)(UINTN)(Before ? 3 : 1);
   }
+
   return Status;
 }
 
@@ -187,8 +114,8 @@ MockCloseEvent (
   EFI_EVENT  Event
   )
 {
-  TestRequire (!TestAtEbs && (UINTN)Event == 3);
-  TestClosedEvents++;
+  TestRequire (!Mock.AtEbs && (UINTN)Event == 3);
+  Mock.ClosedEvents++;
   mBeforeEbsCallback = NULL;
   return EFI_SUCCESS;
 }
@@ -201,20 +128,20 @@ MockInstall (
 {
   va_list  Args;
 
-  TestRequire (!TestAtEbs);
+  TestRequire (!Mock.AtEbs);
   va_start (Args, Handle);
   TestRequire (va_arg (Args, EFI_GUID *) == &gCixFtpmInitProtocolGuid);
-  TestProtocol = va_arg (Args, FTPM_INIT_PROTOCOL *);
+  Mock.Protocol = va_arg (Args, FTPM_INIT_PROTOCOL *);
   TestRequire (va_arg (Args, EFI_GUID *) == &gEdkiiTpm2RevokeProtocolGuid);
-  TestRevoke = va_arg (Args, EDKII_TPM2_REVOKE_PROTOCOL *);
+  Mock.Revoke = va_arg (Args, EDKII_TPM2_REVOKE_PROTOCOL *);
   TestRequire (va_arg (Args, VOID *) == NULL);
   va_end (Args);
-  if (EFI_ERROR (TestInstallResult)) {
-    TestProtocol = NULL;
-    TestRevoke   = NULL;
+  if (EFI_ERROR (Mock.InstallResult)) {
+    Mock.Protocol = NULL;
+    Mock.Revoke   = NULL;
   }
 
-  return TestInstallResult;
+  return Mock.InstallResult;
 }
 
 EFI_STATUS EFIAPI
@@ -225,12 +152,13 @@ EfiCreateEventReadyToBootEx (
   EFI_EVENT         *Event
   )
 {
-  TestRequire (!TestAtEbs && Tpl == TPL_CALLBACK);
-  if (!EFI_ERROR (TestReadyEventResult)) {
+  TestRequire (!Mock.AtEbs && Tpl == TPL_CALLBACK);
+  if (!EFI_ERROR (Mock.ReadyEventResult)) {
     mReadyCallback = Notify;
-    *Event = (EFI_EVENT)(UINTN)2;
+    *Event         = (EFI_EVENT)(UINTN)2;
   }
-  return TestReadyEventResult;
+
+  return Mock.ReadyEventResult;
 }
 
 EFI_STATUS
@@ -238,8 +166,8 @@ OpteeClientApiInitialize (
   EFI_HANDLE  ImageHandle
   )
 {
-  TestRequire (!TestAtEbs);
-  return TestClientResult;
+  TestRequire (!Mock.AtEbs);
+  return Mock.ClientResult;
 }
 
 //
@@ -263,8 +191,8 @@ MockInstallAcpiTable (
 {
   TestRequire (!InEbsPath () && !mAcpiInstalled && Size <= sizeof (mAcpiCopy.Bytes));
   TestRequire (Size == ((EFI_ACPI_DESCRIPTION_HEADER *)Buffer)->Length);
-  if (EFI_ERROR (TestAcpiInstallResult)) {
-    return TestAcpiInstallResult;
+  if (EFI_ERROR (Mock.AcpiInstallResult)) {
+    return Mock.AcpiInstallResult;
   }
 
   memset (mAcpiCopy.Bytes, 0xEE, sizeof (mAcpiCopy.Bytes));
@@ -282,7 +210,7 @@ MockUninstallAcpiTable (
 {
   TestRequire (!InEbsPath () && mAcpiInstalled && Key == 0x55);
   mAcpiInstalled = FALSE;
-  TestAcpiUninstalls++;
+  Mock.AcpiUninstalls++;
   return EFI_SUCCESS;
 }
 
@@ -302,7 +230,7 @@ MockGetAcpiTable (
     return EFI_SUCCESS;
   }
 
-  if ((Index == 1) && mAcpiInstalled && !TestAcpiCopyHidden) {
+  if ((Index == 1) && mAcpiInstalled && !Mock.AcpiCopyHidden) {
     *Table = (EFI_ACPI_SDT_HEADER *)mAcpiCopy.Bytes;
     *Key   = 0x55;
     return EFI_SUCCESS;
@@ -322,8 +250,8 @@ MockLocateProtocol (
   )
 {
   TestRequire (!InEbsPath ());
-  if (EFI_ERROR (TestAcpiLocateResult)) {
-    return TestAcpiLocateResult;
+  if (EFI_ERROR (Mock.AcpiLocateResult)) {
+    return Mock.AcpiLocateResult;
   }
 
   TestRequire (Guid == &gEfiAcpiTableProtocolGuid || Guid == &gEfiAcpiSdtProtocolGuid);
@@ -356,12 +284,21 @@ TestAcpiStatusText (
   return Text;
 }
 
+UINT8
+TestAcpiStatusRevision (
+  VOID
+  )
+{
+  TestRequire (TestAcpiStatusText () != NULL);
+  return ((EFI_ACPI_DESCRIPTION_HEADER *)mAcpiCopy.Bytes)->Revision;
+}
+
 VOID
 OpteeClientGetDiagnostics (
   OPTEE_CLIENT_DIAGNOSTICS  *Diagnostics
   )
 {
-  *Diagnostics = TestClientDiagnostics;
+  *Diagnostics = Mock.ClientDiagnostics;
 }
 
 TEEC_Result
@@ -370,7 +307,7 @@ TEEC_InitializeContext (
   TEEC_Context  *Context
   )
 {
-  TestRequire (!TestAtEbs);
+  TestRequire (!Mock.AtEbs);
   Context->fd = 1;
   return TEEC_SUCCESS;
 }
@@ -388,21 +325,21 @@ TEEC_OpenSession (
 {
   TEEC_Result  Result;
 
-  TestRequire (!TestAtEbs);
+  TestRequire (!Mock.AtEbs);
   // Every attempt, retries included, precedes publication and any command.
-  TestRequire (TestProtocol == NULL && TestInvocations == 0 && mCommands == 0);
+  TestRequire (Mock.Protocol == NULL && Mock.Invocations == 0 && mCommands == 0);
   TestRequire (Destination == (CONST TEEC_UUID *)&gOpteeFtpmTaGuid && Operation == NULL);
   TestRequire (Session->session_id == 0);
-  if (TestOpenScriptLength != 0) {
-    TestRequire (TestOpenCalls < TestOpenScriptLength);
-    Result  = TestOpenScript[TestOpenCalls];
-    *Origin = TestOpenScriptOrigin[TestOpenCalls];
+  if (Mock.OpenScriptLength != 0) {
+    TestRequire (Mock.OpenCalls < Mock.OpenScriptLength);
+    Result  = Mock.OpenScript[Mock.OpenCalls];
+    *Origin = Mock.OpenOrigins[Mock.OpenCalls];
   } else {
-    Result  = TestOpenResult;
+    Result  = Mock.OpenResult;
     *Origin = TEEC_ORIGIN_TRUSTED_APP;
   }
 
-  TestOpenCalls++;
+  Mock.OpenCalls++;
   if (Result == TEEC_SUCCESS) {
     Session->session_id = 7;
     Session->ctx        = Context;
@@ -417,8 +354,8 @@ MockStall (
   )
 {
   TestRequire (!InEbsPath ());
-  TestStallCalls++;
-  TestStalledMicroseconds += Microseconds;
+  Mock.StallCalls++;
+  Mock.StalledMicroseconds += Microseconds;
   return EFI_SUCCESS;
 }
 
@@ -427,20 +364,17 @@ OpteeClientCloseSession (
   TEEC_Session  *Session
   )
 {
-  TestCheckedCloses++;
+  Mock.CheckedCloses++;
   TestRequire (Session->session_id == 7);
-  TestCloseSawReadinessRevoked = !mFtpmProtocol.GetFTPMStatus (&mFtpmProtocol);
-  if (TestCloseResult == TEEC_SUCCESS) {
+  Mock.CloseSawRevokedReadiness = !mFtpmProtocol.GetFTPMStatus (&mFtpmProtocol);
+  if (Mock.CloseResult == TEEC_SUCCESS) {
     memset (Session, 0, sizeof (*Session));
   }
 
-  return TestCloseResult;
+  return Mock.CloseResult;
 }
 
-/**
-  Answer TPM2_GetTestResult: outData, then testResult. An upstream optee_ftpm
-  TA (TestSizeAtCapacity) writes the reply but leaves the memref size alone.
-**/
+/** Answer TPM2_GetTestResult: outData, then testResult. **/
 STATIC
 TEEC_Result
 ProbeReply (
@@ -452,26 +386,26 @@ ProbeReply (
   UINT32  Size;
 
   // Before publication, at full capacity, through the fixed response buffer.
-  TestRequire (!TestAtEbs && TestProtocol == NULL && mCommands == 0);
+  TestRequire (!Mock.AtEbs && Mock.Protocol == NULL && mCommands == 0);
   TestRequire (Operation->params[0].tmpref.size == 10 && Operation->params[1].tmpref.size == TEST_TPM_MAX);
   TestRequire (Reply == mResponseBuffer && IsZeroBuffer (Reply, TEST_TPM_MAX));
-  TestRequire (TestProbeDataSize <= sizeof (TestProbeData));
-  TestProbes++;
-  Size = (TestProbeResponseCode == TPM_RC_SUCCESS) ? 16 + TestProbeDataSize : 10;
+  TestRequire (Mock.ProbeDataSize <= sizeof (Mock.ProbeData));
+  Mock.Probes++;
+  Size = (Mock.ProbeResponseCode == TPM_RC_SUCCESS) ? 16 + Mock.ProbeDataSize : 10;
   TestHeader (Reply, TPM_ST_NO_SESSIONS, Size);
-  WriteUnaligned32 ((UINT32 *)(Reply + 6), SwapBytes32 (TestProbeResponseCode));
-  if (TestProbeResponseCode == TPM_RC_SUCCESS) {
-    WriteUnaligned16 ((UINT16 *)(Reply + 10), SwapBytes16 ((UINT16)(TestProbeDataSize + TestProbeDataSizeSkew)));
-    memcpy (Reply + 12, TestProbeData, TestProbeDataSize);
-    WriteUnaligned32 ((UINT32 *)(Reply + 12 + TestProbeDataSize), SwapBytes32 (TestProbeTestResult));
+  WriteUnaligned32 ((UINT32 *)(Reply + 6), SwapBytes32 (Mock.ProbeResponseCode));
+  if (Mock.ProbeResponseCode == TPM_RC_SUCCESS) {
+    WriteUnaligned16 ((UINT16 *)(Reply + 10), SwapBytes16 ((UINT16)(Mock.ProbeDataSize + Mock.ProbeDataSizeSkew)));
+    memcpy (Reply + 12, Mock.ProbeData, Mock.ProbeDataSize);
+    WriteUnaligned32 ((UINT32 *)(Reply + 12 + Mock.ProbeDataSize), SwapBytes32 (Mock.ProbeTestResult));
   }
 
-  if (!TestSizeAtCapacity) {
+  if (!Mock.SizeAtCapacity) {
     Operation->params[1].tmpref.size = Size;
   }
 
   *Origin = TEEC_ORIGIN_TRUSTED_APP;
-  return TestProbeInvokeResult;
+  return Mock.ProbeInvokeResult;
 }
 
 TEEC_Result
@@ -486,215 +420,97 @@ TEEC_InvokeCommand (
     // Never nested in a command; no parameters, no shared memory.
     TestRequire (Session->session_id == 7 && !mCommandBusy);
     TestRequire (Operation->paramTypes == TEEC_PARAM_TYPES (TEEC_NONE, TEEC_NONE, TEEC_NONE, TEEC_NONE));
-    TestTaRevokes++;
-    *Origin = TestTaRevokeOrigin;
-    return TestTaRevokeResult;
+    Mock.TaRevokes++;
+    *Origin = Mock.TaRevokeOrigin;
+    return Mock.TaRevokeResult;
   }
 
   TestRequire (Session->session_id == 7 && Command == 0);
   TestRequire (
-               Operation->paramTypes == TEEC_PARAM_TYPES (
-                                                          TEEC_MEMREF_TEMP_INPUT,
-                                                          TEEC_MEMREF_TEMP_INOUT,
-                                                          TEEC_NONE,
-                                                          TEEC_NONE
-                                                          )
-               );
+    Operation->paramTypes ==
+    TEEC_PARAM_TYPES (TEEC_MEMREF_TEMP_INPUT, TEEC_MEMREF_TEMP_INOUT, TEEC_NONE, TEEC_NONE)
+    );
   if (SwapBytes32 (ReadUnaligned32 ((UINT32 *)((UINT8 *)Operation->params[0].tmpref.buffer + 6))) == TPM_CC_GetTestResult) {
     return ProbeReply (Operation, Origin);
   }
 
-  TestInvocations++;
-  TestSavedCommand      = Operation->params[0].tmpref.buffer;
-  TestSavedResponse     = Operation->params[1].tmpref.buffer;
-  TestSavedCommandSize  = Operation->params[0].tmpref.size;
-  TestSavedResponseSize = Operation->params[1].tmpref.size;
-  if (TestCheckZeroResponse) {
-    TestRequire (TestSavedResponse != TestCallerOutput);
-    TestRequire (IsZeroBuffer (TestSavedResponse, TestSavedResponseSize));
-  }
-
-  if (TestRevokeDuringCommand) {
+  // Each command starts from a zeroed buffer of the driver's, never the caller's.
+  Mock.Invocations++;
+  Mock.SavedResponse = Operation->params[1].tmpref.buffer;
+  TestRequire (Mock.SavedResponse != Mock.CallerOutput);
+  TestRequire (IsZeroBuffer (Mock.SavedResponse, Operation->params[1].tmpref.size));
+  if (Mock.RevokeDuringCommand) {
     // A higher-TPL notification revokes while this command runs.
     TestRequire (mRevokeProtocol.RevokeForBoot ("nested revocation", EFI_DEVICE_ERROR) == EFI_SUCCESS);
   }
 
-  memcpy (
-          TestSavedResponse,
-          TestResponse,
-          TestResponseBytes < TestSavedResponseSize ?
-          TestResponseBytes : TestSavedResponseSize
-          );
-  if (!TestSizeAtCapacity) {
-    Operation->params[1].tmpref.size = TestReturnedSize;
+  memcpy (Mock.SavedResponse, Mock.Response, MIN (Mock.ResponseBytes, Operation->params[1].tmpref.size));
+  if (!Mock.SizeAtCapacity) {
+    Operation->params[1].tmpref.size = Mock.ReturnedSize;
   }
 
   *Origin = TEEC_ORIGIN_TRUSTED_APP;
-  return TestInvokeResult;
+  return Mock.InvokeResult;
 }
-
 
 VOID EFIAPI
 CpuDeadLoop (
   VOID
   )
 {
-  TestHalted = TRUE;
   abort ();
 }
 
 BOOLEAN
-TestPrivateReady (VOID)
+TestUsable (
+  VOID
+  )
 {
   return FtpmGetStatus (&mFtpmProtocol);
 }
 
-
+/** ConOut repeats what the driver just wrote to serial. **/
 STATIC EFI_STATUS EFIAPI
-MockOutputString (EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This, CHAR16 *Text)
+MockOutputString (
+  EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL  *This,
+  CHAR16                           *Text
+  )
 {
-  UINTN Index;
-  UINTN Start = strlen (TestSerial);
-  UINTN Length = 0;
-  TestRequire (!TestAtEbs);
-  while (Text[Length] != 0) {
-    Length++;
-  }
-  TestRequire (Start >= Length);
+  UINTN  Index;
+  UINTN  Length = StrLen (Text);
+  UINTN  Start  = strlen (Mock.Serial);
+
+  TestRequire (!Mock.AtEbs && Start >= Length);
   for (Index = 0; Index < Length; Index++) {
-    TestRequire (Text[Index] == (UINT8)TestSerial[Start - Length + Index]);
+    TestRequire (Text[Index] == (UINT8)Mock.Serial[Start - Length + Index]);
   }
-  TestConsoleWrites++;
+
+  Mock.ConsoleWrites++;
   return EFI_SUCCESS;
 }
 
 UINTN EFIAPI
-SerialPortWrite (UINT8 *Buffer, UINTN Size)
+SerialPortWrite (
+  UINT8  *Buffer,
+  UINTN  Size
+  )
 {
-  UINTN Used = strlen (TestSerial);
-  TestRequire (Used + Size < sizeof (TestSerial));
-  memcpy (TestSerial + Used, Buffer, Size);
-  TestSerial[Used + Size] = 0;
+  UINTN  Used = strlen (Mock.Serial);
+
+  TestRequire (Used + Size < sizeof (Mock.Serial));
+  memcpy (Mock.Serial + Used, Buffer, Size);
+  Mock.Serial[Used + Size] = 0;
   return Size;
 }
 
 VOID
-OpteeClientApiExitBootServices (VOID)
-{
-  // DXE Core signals BeforeExitBootServices before it accepts the map key.
-  TestRequire (!TestAtEbs);
-  TestSerialOnly = TRUE;
-}
-
-VOID
-TestReset (
+OpteeClientApiExitBootServices (
   VOID
   )
 {
-  memset (&mContext, 0, sizeof (mContext));
-  memset (&mSession, 0, sizeof (mSession));
-  mSessionOpen    = FALSE;
-  mSessionUsable  = FALSE;
-  mCommandBusy    = FALSE;
-  memset (mResponseBuffer, 0, sizeof (mResponseBuffer));
-  mClientStatus                = EFI_NOT_STARTED;
-  mOpenResult                  = 0;
-  mOpenOrigin                  = 0;
-  mCommands                    = 0;
-  mFailures                    = 0;
-  mLastFailure                 = 0;
-  mLastFailureOrigin           = 0;
-  TestProtocol                 = NULL;
-  TestRevoke                   = NULL;
-  mEbsCallback                 = NULL;
-  mBeforeEbsCallback           = NULL;
-  mBeforeEbsSignaled           = FALSE;
-  TestAtEbs                    = FALSE;
-  TestHalted                   = FALSE;
-  TestInvokeResult             = TEEC_SUCCESS;
-  TestCloseResult              = TEEC_SUCCESS;
-  TestOpenResult               = TEEC_SUCCESS;
-  TestEventResult              = EFI_SUCCESS;
-  TestEventFailCall            = 0;
-  TestEventCalls               = 0;
-  TestSerialOnly               = FALSE;
-  TestInstallResult            = EFI_SUCCESS;
-  TestCloseSawReadinessRevoked = FALSE;
-  TestLastDiagnosticCommands   = 0;
-  TestLastDiagnosticFailures   = 0;
-  TestInvocations              = 0;
-  TestCheckedCloses            = 0;
-  TestVariableWrites           = 0;
-  TestCheckZeroResponse        = FALSE;
-  TestSavedCommand             = NULL;
-  TestSavedResponse            = NULL;
-  TestCallerOutput             = NULL;
-  memset (TestResponse, 0, sizeof (TestResponse));
-  TestHeader (TestResponse, TPM_ST_NO_SESSIONS, 10);
-  TestResponseBytes                               = 10;
-  TestReturnedSize                                = 10;
-  mBootServices.CreateEventEx                     = MockCreateEventEx;
-  mBootServices.CloseEvent                        = MockCloseEvent;
-  mBootServices.InstallMultipleProtocolInterfaces = MockInstall;
-  mRuntimeServices.SetVariable                    = MockSetVariable;
-  mBootServices.LocateProtocol                    = MockLocateProtocol;
-  mBootServices.Stall                             = MockStall;
-  mOpenAttempts                = 0;
-  memset (mOpenResults, 0, sizeof (mOpenResults));
-  memset (mOpenOrigins, 0, sizeof (mOpenOrigins));
-  mPublishStatus               = EFI_SUCCESS;
-  mStartFailureWarned          = FALSE;
-  mProbed                      = FALSE;
-  mProbeFailed                 = FALSE;
-  mProbeResult                 = 0;
-  mProbeOrigin                 = 0;
-  mProbeCode                   = 0;
-  mProbeDataSize               = 0;
-  memset (mProbeData, 0, sizeof (mProbeData));
-  TestSizeAtCapacity           = FALSE;
-  TestProbeInvokeResult        = TEEC_SUCCESS;
-  TestProbeResponseCode        = TPM_RC_SUCCESS;
-  TestProbeTestResult          = TPM_RC_SUCCESS;
-  TestProbeDataSize            = 0;
-  TestProbeDataSizeSkew        = 0;
-  TestProbes                   = 0;
-  memset (TestProbeData, 0, sizeof (TestProbeData));
-  mRevoked                     = FALSE;
-  memset (mRevokeReason, 0, sizeof (mRevokeReason));
-  mTaRevokeSent                = FALSE;
-  mTaRevokeResult              = 0;
-  mTaRevokeOrigin              = 0;
-  mBootServicesExiting         = FALSE;
-  TestTaRevokeResult           = TEEC_SUCCESS;
-  TestTaRevokeOrigin           = TEEC_ORIGIN_TRUSTED_APP;
-  TestTaRevokes                = 0;
-  TestRevokeDuringCommand      = FALSE;
-  TestOpenScriptLength         = 0;
-  TestOpenCalls                = 0;
-  TestStallCalls               = 0;
-  TestStalledMicroseconds      = 0;
-  mAcpiStatus                  = NULL;
-  mAcpiStatusAttempted         = FALSE;
-  mAcpiStatusBusy              = FALSE;
-  mAcpiStatusDirty             = FALSE;
-  mStage                       = "rtb";
-  mCloses                      = 0;
-  mCloseResult                 = 0;
-  mAcpiInstalled               = FALSE;
-  memset (&TestClientDiagnostics, 0, sizeof (TestClientDiagnostics));
-  TestAcpiLocateResult         = EFI_SUCCESS;
-  TestAcpiInstallResult        = EFI_SUCCESS;
-  TestAcpiCopyHidden           = FALSE;
-  TestAcpiUninstalls           = 0;
-  mReadyCallback = NULL;
-  TestSerial[0] = 0;
-  TestConsoleWrites = 0;
-  TestClientResult = EFI_SUCCESS;
-  TestReadyEventResult = EFI_SUCCESS;
-  TestClosedEvents = 0;
-  TestRevokedSignals = 0;
-  mConOut.OutputString = MockOutputString;
-  mSystemTable.ConOut = &mConOut;
+  // DXE Core signals BeforeExitBootServices before it accepts the map key.
+  TestRequire (!Mock.AtEbs);
+  Mock.SerialOnly = TRUE;
 }
 
 /** Tcg2Dxe's listener: a revocation outside ExitBootServices reports it. **/
@@ -704,7 +520,7 @@ EfiEventGroupSignal (
   )
 {
   TestRequire (Group == &gEdkiiTpm2RevokedEventGroupGuid && !InEbsPath ());
-  TestRevokedSignals++;
+  Mock.RevokedSignals++;
   return EFI_SUCCESS;
 }
 
@@ -720,6 +536,54 @@ Tpm2SubmitCommand (
   return mFtpmProtocol.SubmitCommand (&mFtpmProtocol, InputSize, Input, OutputSize, Output);
 }
 
+STATIC EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL  mConOut          = { .OutputString = MockOutputString };
+STATIC EFI_SYSTEM_TABLE                 mSystemTable     = { .ConOut = &mConOut };
+STATIC EFI_RUNTIME_SERVICES             mRuntimeServices = { .SetVariable = MockSetVariable };
+STATIC EFI_BOOT_SERVICES                mBootServices    = {
+  .CreateEventEx                     = MockCreateEventEx,
+  .CloseEvent                        = MockCloseEvent,
+  .InstallMultipleProtocolInterfaces = MockInstall,
+  .LocateProtocol                    = MockLocateProtocol,
+  .Stall                             = MockStall
+};
+EFI_SYSTEM_TABLE                        *gST = &mSystemTable;
+EFI_BOOT_SERVICES                       *gBS = &mBootServices;
+EFI_RUNTIME_SERVICES                    *gRT = &mRuntimeServices;
+
+VOID
+TestReset (
+  VOID
+  )
+{
+  ZeroMem (&Mock, sizeof (Mock));
+  TestHeader (Mock.Response, TPM_ST_NO_SESSIONS, 10);
+  Mock.ResponseBytes  = 10;
+  Mock.ReturnedSize   = 10;
+  Mock.TaRevokeOrigin = TEEC_ORIGIN_TRUSTED_APP;
+  mReadyCallback      = mEbsCallback = mBeforeEbsCallback = NULL;
+  mBeforeEbsSignaled  = mAcpiInstalled = FALSE;
+
+  // Driver globals, as their initializers in FTPMDxe.c leave them.
+  ZeroMem (&mContext, sizeof (mContext));
+  ZeroMem (&mSession, sizeof (mSession));
+  ZeroMem (mResponseBuffer, sizeof (mResponseBuffer));
+  mSessionOpen = mSessionUsable = mCommandBusy = mStartFailureWarned = FALSE;
+  mProbed      = mProbeFailed = mRevoked = mTaRevokeSent = mBootServicesExiting = FALSE;
+  mClientStatus  = EFI_NOT_STARTED;
+  mPublishStatus = EFI_SUCCESS;
+  mOpenResult    = mLastFailure = mCloseResult = mProbeResult = mTaRevokeResult = 0;
+  mOpenOrigin    = mLastFailureOrigin = mProbeOrigin = mProbeCode = mTaRevokeOrigin = 0;
+  mCommands      = mFailures = mCloses = mOpenAttempts = 0;
+  mProbeDataSize = 0;
+  ZeroMem (mOpenResults, sizeof (mOpenResults));
+  ZeroMem (mOpenOrigins, sizeof (mOpenOrigins));
+  ZeroMem (mProbeData, sizeof (mProbeData));
+  ZeroMem (mRevokeReason, sizeof (mRevokeReason));
+  mAcpiStatus          = NULL;
+  mAcpiStatusAttempted = mAcpiStatusBusy = mAcpiStatusDirty = FALSE;
+  mStage               = "rtb";
+}
+
 EFI_STATUS
 TestStart (
   VOID
@@ -728,14 +592,12 @@ TestStart (
   return FtpmDxeEntryPoint ((EFI_HANDLE)(UINTN)10, &mSystemTable);
 }
 
-
-/** DXE Core signals this group once, on the first ExitBootServices call. **/
 VOID
 TestBeforeExitBootServices (
   VOID
   )
 {
-  TestRequire (!TestAtEbs && mBeforeEbsCallback != NULL);
+  TestRequire (!Mock.AtEbs && mBeforeEbsCallback != NULL);
   if (!mBeforeEbsSignaled) {
     mBeforeEbsSignaled = TRUE;
     mBeforeEbsCallback ((EFI_EVENT)(UINTN)3, NULL);
@@ -747,11 +609,11 @@ TestExitBootServices (
   VOID
   )
 {
-  if (!TestAtEbs) {
+  if (!Mock.AtEbs) {
     TestBeforeExitBootServices ();
   }
 
-  TestAtEbs = TRUE;
+  Mock.AtEbs = TRUE;
   TestRequire (mEbsCallback != NULL);
   mEbsCallback ((EFI_EVENT)(UINTN)1, NULL);
 }

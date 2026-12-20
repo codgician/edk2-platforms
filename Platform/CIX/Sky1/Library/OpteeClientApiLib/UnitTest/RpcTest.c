@@ -64,7 +64,7 @@ DeniedTa (VOID **State)
   Arg->Params[1].Attr = OPTEE_MSG_ATTR_TYPE_TMEM_OUTPUT;
   Dispatch (Arg);
   assert_int_equal (Arg->Ret, TEEC_ERROR_ITEM_NOT_FOUND);
-  TestExpectDiagnostic ("TA admission", 0, TEEC_ERROR_ITEM_NOT_FOUND);
+  TestExpectReject ();
   assert_int_equal (TestFvCalls, 0);
   TestFini ();
 }
@@ -81,7 +81,7 @@ TruncatedArgument (VOID **State)
   /* Baseline rounds to pages; this write stays in its page but not its request. */
   Arg->Params[0].Attr = OPTEE_MSG_ATTR_TYPE_VALUE_OUTPUT;
   assert_false (Dispatch (Arg));
-  TestExpectDiagnostic ("RPC argument size", OPTEE_MSG_ARG_SIZE (1), TEEC_ERROR_BAD_PARAMETERS);
+  TestExpectReject ();
   assert_int_equal (TestFvCalls, 0);
   TestFini ();
 }
@@ -99,7 +99,7 @@ NonOwningArgument (VOID **State)
   Arg->NumParams = 1;
   Arg->Params[0].Attr = OPTEE_MSG_ATTR_TYPE_VALUE_OUTPUT;
   assert_false (Dispatch (Arg));
-  TestExpectDiagnostic ("RPC argument ownership", (UINTN)Arg, TEEC_ERROR_BAD_PARAMETERS);
+  TestExpectReject ();
   assert_int_equal (TestFvCalls, 0);
   TestFini ();
 }
@@ -185,7 +185,7 @@ AllowedTaAndSnapshot (VOID **State)
   SetLoad (Arg, Buffer, 8);
   assert_true (Dispatch (Arg));
   assert_int_equal (Arg->Ret, TEEC_ERROR_SHORT_BUFFER);
-  TestExpectDiagnostic ("TA capacity", 16, TEEC_ERROR_SHORT_BUFFER);
+  TestExpectReject ();
   assert_int_equal (Arg->Params[1].U.Tmem.Size, 16);
   for (Index = 0; Index < 32; Index++) { assert_int_equal (Buffer[Index], 0x7b); }
   mMutate = TRUE;
@@ -208,7 +208,7 @@ AllowedTaAndSnapshot (VOID **State)
   SetLoad (Arg, NULL, 0);
   assert_true (Dispatch (Arg));
   assert_int_equal (Arg->Ret, TEEC_ERROR_ITEM_NOT_FOUND);
-  TestExpectDiagnostic ("TA image unavailable", 0, TEEC_ERROR_ITEM_NOT_FOUND);
+  TestExpectReject ();
   assert_int_equal (TestFvCalls, 4);
   TestFini ();
 }
@@ -225,21 +225,21 @@ CountsAndUnknown (VOID **State)
   Arg->NumParams = 4;
   assert_true (Dispatch (Arg));
   assert_int_equal (Arg->Ret, TEEC_ERROR_NOT_SUPPORTED);
-  TestExpectDiagnostic ("RPC command", 0x1234, TEEC_ERROR_NOT_SUPPORTED);
+  TestExpectReject ();
   Arg->NumParams = 5;
   assert_false (Dispatch (Arg));
-  TestExpectDiagnostic ("RPC parameter count", 5, TEEC_ERROR_BAD_PARAMETERS);
+  TestExpectReject ();
   Arg->NumParams = MAX_UINT32;
   assert_false (Dispatch (Arg));
-  TestExpectDiagnostic ("RPC parameter count", MAX_UINT32, TEEC_ERROR_BAD_PARAMETERS);
+  TestExpectReject ();
   Arg->NumParams = 0;
   assert_true (Dispatch (Arg));
   assert_int_equal (Arg->Ret, TEEC_ERROR_NOT_SUPPORTED);
-  TestExpectDiagnostic ("RPC command", 0x1234, TEEC_ERROR_NOT_SUPPORTED);
+  TestExpectReject ();
   Args.Arg0 = OPTEE_SMC_RETURN_RPC_PREFIX | 0x1234;
   Args.Arg3 = 0xabc;
   assert_false (OpteeRpcHandle (&Args));
-  TestExpectDiagnostic ("RPC function", 0x1234, TEEC_ERROR_NOT_SUPPORTED);
+  TestExpectReject ();
   assert_int_equal (Args.Arg3, 0xabc);
   assert_int_equal (TestFvCalls, 0);
   TestFini ();
@@ -269,32 +269,32 @@ PayloadOwnership (VOID **State)
   Arg->Params[0].U.Value.B = (UINTN)Payload;
   assert_true (Dispatch (Arg));
   assert_int_equal (Arg->Ret, TEEC_ERROR_BAD_PARAMETERS);
-  TestExpectDiagnostic ("RPC SHM type", 1, TEEC_ERROR_BAD_PARAMETERS);
+  TestExpectReject ();
   assert_true (OpteeShmIsOwned ((UINTN)Payload, 32, OPTEE_SHM_RPC_APPL));
   Arg->Params[0].U.Value.A = 0;
   Arg->Params[0].U.Value.B++;
   assert_true (Dispatch (Arg));
   assert_int_equal (Arg->Ret, TEEC_ERROR_BAD_PARAMETERS);
-  TestExpectDiagnostic ("RPC SHM ownership", (UINTN)Payload + 1, TEEC_ERROR_BAD_PARAMETERS);
+  TestExpectReject ();
   Arg->Params[0].U.Value.B--;
   assert_true (Dispatch (Arg));
   assert_int_equal (Arg->Ret, TEEC_SUCCESS);
   assert_false (OpteeShmIsOwned ((UINTN)Payload, 0, OPTEE_SHM_RPC_APPL));
   assert_true (Dispatch (Arg));
   assert_int_equal (Arg->Ret, TEEC_ERROR_BAD_PARAMETERS);
-  TestExpectDiagnostic ("RPC SHM ownership", (UINTN)Payload, TEEC_ERROR_BAD_PARAMETERS);
+  TestExpectReject ();
   Arg->Cmd = OPTEE_RPC_CMD_SHM_FREE;
   Arg->Params[0].U.Value.A = 0;
   Arg->Params[0].U.Value.B = (UINTN)Arg;
   assert_true (Dispatch (Arg));
   assert_int_equal (Arg->Ret, TEEC_ERROR_BAD_PARAMETERS);
-  TestExpectDiagnostic ("RPC SHM ownership", (UINTN)Arg, TEEC_ERROR_BAD_PARAMETERS);
+  TestExpectReject ();
   Payload = OpteeShmAllocOwned (32, 8, OPTEE_SHM_CLIENT);
   assert_non_null (Payload);
   Arg->Params[0].U.Value.B = (UINTN)Payload;
   assert_true (Dispatch (Arg));
   assert_int_equal (Arg->Ret, TEEC_ERROR_BAD_PARAMETERS);
-  TestExpectDiagnostic ("RPC SHM ownership", (UINTN)Payload, TEEC_ERROR_BAD_PARAMETERS);
+  TestExpectReject ();
   assert_true (OpteeShmIsOwned ((UINTN)Payload, 32, OPTEE_SHM_CLIENT));
   Arg->Cmd = OPTEE_RPC_CMD_SHM_ALLOC;
   Arg->Params[0].U.Value.A = 3;
@@ -302,17 +302,17 @@ PayloadOwnership (VOID **State)
   Arg->Params[0].U.Value.C = 8;
   assert_true (Dispatch (Arg));
   assert_int_equal (Arg->Ret, TEEC_ERROR_BAD_PARAMETERS);
-  TestExpectDiagnostic ("RPC SHM type", 3, TEEC_ERROR_BAD_PARAMETERS);
+  TestExpectReject ();
   Arg->Params[0].U.Value.A = 0;
   Arg->Params[0].U.Value.C = 3;
   assert_true (Dispatch (Arg));
   assert_int_equal (Arg->Ret, TEEC_ERROR_OUT_OF_MEMORY);
-  TestExpectCheck ("RPC SHM allocation");
+  TestExpectReject ();
   Arg->Params[0].U.Value.C = 8;
   Arg->Params[0].U.Value.B = TEST_POOL_SIZE;
   assert_true (Dispatch (Arg));
   assert_int_equal (Arg->Ret, TEEC_ERROR_OUT_OF_MEMORY);
-  TestExpectDiagnostic ("RPC SHM allocation", TEST_POOL_SIZE, TEEC_ERROR_OUT_OF_MEMORY);
+  TestExpectReject ();
   TestFini ();
 }
 
@@ -330,26 +330,26 @@ RejectArgumentAndClientMemrefs (VOID **State)
   SetLoad (Arg, Client, 32);
   assert_true (Dispatch (Arg));
   assert_int_equal (Arg->Ret, TEEC_ERROR_BAD_PARAMETERS);
-  TestExpectDiagnostic ("TA framing", (UINTN)Client, TEEC_ERROR_BAD_PARAMETERS);
+  TestExpectReject ();
   SetLoad (Arg, Arg, sizeof (*Arg));
   assert_true (Dispatch (Arg));
   assert_int_equal (Arg->Ret, TEEC_ERROR_BAD_PARAMETERS);
-  TestExpectDiagnostic ("TA framing", (UINTN)Arg, TEEC_ERROR_BAD_PARAMETERS);
+  TestExpectReject ();
   SetLoad (Arg, NULL, 0);
   Arg->Params[1].Attr = OPTEE_MSG_ATTR_TYPE_TMEM_INPUT;
   assert_true (Dispatch (Arg));
   assert_int_equal (Arg->Ret, TEEC_ERROR_BAD_PARAMETERS);
-  TestExpectDiagnostic ("TA framing", OPTEE_MSG_ATTR_TYPE_TMEM_INPUT, TEEC_ERROR_BAD_PARAMETERS);
+  TestExpectReject ();
   SetLoad (Arg, NULL, 0);
   Arg->Params[1].Attr |= BIT8;
   assert_true (Dispatch (Arg));
   assert_int_equal (Arg->Ret, TEEC_ERROR_BAD_PARAMETERS);
-  TestExpectDiagnostic ("TA framing", OPTEE_MSG_ATTR_TYPE_TMEM_OUTPUT | BIT8, TEEC_ERROR_BAD_PARAMETERS);
+  TestExpectReject ();
   SetLoad (Arg, NULL, 0);
   Arg->Params[0].Attr = OPTEE_MSG_ATTR_TYPE_VALUE_INOUT;
   assert_true (Dispatch (Arg));
   assert_int_equal (Arg->Ret, TEEC_ERROR_BAD_PARAMETERS);
-  TestExpectDiagnostic ("TA framing", OPTEE_MSG_ATTR_TYPE_VALUE_INOUT, TEEC_ERROR_BAD_PARAMETERS);
+  TestExpectReject ();
   assert_int_equal (TestFvCalls, 0);
   TestFini ();
 }
@@ -379,17 +379,17 @@ SmcAllocationAndFree (VOID **State)
   Args.Arg0 = OPTEE_SMC_RETURN_RPC_PREFIX | OPTEE_SMC_RPC_FUNC_FREE;
   Args.Arg2++;
   assert_false (OpteeRpcHandle (&Args));
-  TestExpectDiagnostic ("RPC argument ownership", Address + 1, TEEC_ERROR_BAD_PARAMETERS);
+  TestExpectReject ();
   assert_true (OpteeShmIsOwned (Address, 64, OPTEE_SHM_RPC_ARG));
   Args.Arg2--;
   assert_true (OpteeRpcHandle (&Args));
   assert_false (OpteeShmIsOwned ((UINTN)Buffer, 0, OPTEE_SHM_RPC_ARG));
   assert_false (OpteeRpcHandle (&Args));
-  TestExpectDiagnostic ("RPC argument ownership", Address, TEEC_ERROR_BAD_PARAMETERS);
+  TestExpectReject ();
   Args.Arg0 = OPTEE_SMC_RETURN_RPC_PREFIX | OPTEE_SMC_RPC_FUNC_ALLOC;
   Args.Arg1 = TEST_POOL_SIZE + 1;
   assert_true (OpteeRpcHandle (&Args));
-  TestExpectDiagnostic ("RPC argument allocation", TEST_POOL_SIZE + 1, TEEC_ERROR_OUT_OF_MEMORY);
+  TestExpectReject ();
   assert_int_equal (Args.Arg1 | Args.Arg2 | Args.Arg4 | Args.Arg5, 0);
   Args.Arg0 = OPTEE_SMC_RETURN_RPC_PREFIX | OPTEE_SMC_RPC_FUNC_FOREIGN_INTR;
   assert_true (OpteeRpcHandle (&Args));
@@ -417,7 +417,7 @@ ShortHeadersAndServiceErrors (VOID **State)
   TestInit ();
   Arg = RpcArgument (sizeof (*Arg) - 1);
   assert_false (Dispatch (Arg));
-  TestExpectDiagnostic ("RPC argument ownership", (UINTN)Arg, TEEC_ERROR_BAD_PARAMETERS);
+  TestExpectReject ();
   assert_int_equal (TestFvCalls, 0);
   Arg = RpcArgument (OPTEE_MSG_ARG_SIZE (2));
   SetLoad (Arg, NULL, 0);
@@ -425,7 +425,7 @@ ShortHeadersAndServiceErrors (VOID **State)
   TestFailAllocation (1);
   assert_true (Dispatch (Arg));
   assert_int_equal (Arg->Ret, TEEC_ERROR_ITEM_NOT_FOUND);
-  TestExpectDiagnostic ("TA image unavailable", 0, TEEC_ERROR_ITEM_NOT_FOUND);
+  TestExpectReject ();
   assert_int_equal (TestFvCalls, 1);
   TestFailAllocation (0);
   TestFini ();

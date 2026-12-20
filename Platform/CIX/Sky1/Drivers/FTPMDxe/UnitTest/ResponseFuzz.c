@@ -29,45 +29,44 @@ LLVMFuzzerTestOneInput (
   UINT32  Capacity         = ((UINT32)Data[8] | ((UINT32)Data[9] << 8)) % (TEST_TPM_MAX + 1);
   UINT32  OriginalCapacity = Capacity;
   switch (Data[10] % 4) {
-    case 0: TestInvokeResult = TEEC_SUCCESS;
+    case 0: Mock.InvokeResult = TEEC_SUCCESS;
       break;
-    case 1: TestInvokeResult = TEEC_ERROR_SHORT_BUFFER;
+    case 1: Mock.InvokeResult = TEEC_ERROR_SHORT_BUFFER;
       break;
-    case 2: TestInvokeResult = TEEC_ERROR_TARGET_DEAD;
+    case 2: Mock.InvokeResult = TEEC_ERROR_TARGET_DEAD;
       break;
-    default: TestInvokeResult = TEEC_ERROR_GENERIC;
+    default: Mock.InvokeResult = TEEC_ERROR_GENERIC;
       break;
   }
 
-  TestResponseBytes = Size - 14 < TEST_TPM_MAX ? Size - 14 : TEST_TPM_MAX;
-  memset (TestResponse, 0, sizeof (TestResponse));
-  memcpy (TestResponse, Data + 14, TestResponseBytes);
+  Mock.ResponseBytes = Size - 14 < TEST_TPM_MAX ? Size - 14 : TEST_TPM_MAX;
+  memset (Mock.Response, 0, sizeof (Mock.Response));
+  memcpy (Mock.Response, Data + 14, Mock.ResponseBytes);
   // Structured modes keep valid frames and exact boundary cases reachable.
-  if (((Data[11] & 1) != 0) && (TestResponseBytes >= 10)) {
+  if (((Data[11] & 1) != 0) && (Mock.ResponseBytes >= 10)) {
     TestHeader (
-                TestResponse,
+                Mock.Response,
                 (Data[12] & 1) ? TPM_ST_SESSIONS : TPM_ST_NO_SESSIONS,
-                (UINT32)TestResponseBytes
+                (UINT32)Mock.ResponseBytes
                 );
   }
 
   if ((Data[11] & 2) != 0) {
-    Reported = TestResponseBytes;
+    Reported = Mock.ResponseBytes;
   }
 
-  TestReturnedSize        = Reported;
-  TestCallerOutput        = Output + 1;
-  TestCheckZeroResponse   = TRUE;
-  EFI_STATUS  Status     = TestProtocol->SubmitCommand (TestProtocol, sizeof (Command), Command, &Capacity, Output + 1);
-  UINT32      HeaderSize = ((UINT32)TestResponse[2] << 24) | ((UINT32)TestResponse[3] << 16) |
-                           ((UINT32)TestResponse[4] << 8) | TestResponse[5];
-  UINT16   Tag   = ((UINT16)TestResponse[0] << 8) | TestResponse[1];
+  Mock.ReturnedSize        = Reported;
+  Mock.CallerOutput        = Output + 1;
+  EFI_STATUS  Status     = Mock.Protocol->SubmitCommand (Mock.Protocol, sizeof (Command), Command, &Capacity, Output + 1);
+  UINT32      HeaderSize = ((UINT32)Mock.Response[2] << 24) | ((UINT32)Mock.Response[3] << 16) |
+                           ((UINT32)Mock.Response[4] << 8) | Mock.Response[5];
+  UINT16   Tag   = ((UINT16)Mock.Response[0] << 8) | Mock.Response[1];
   BOOLEAN  Valid = Reported >= 10 && Reported <= OriginalCapacity &&
                    HeaderSize == Reported && (Tag == TPM_ST_SESSIONS || Tag == TPM_ST_NO_SESSIONS);
-  if ((TestInvokeResult == TEEC_SUCCESS) && Valid) {
+  if ((Mock.InvokeResult == TEEC_SUCCESS) && Valid) {
     TestRequire (Status == EFI_SUCCESS && Capacity == Reported);
-    TestRequire (memcmp (Output + 1, TestResponse, Capacity) == 0);
-  } else if ((TestInvokeResult == TEEC_ERROR_SHORT_BUFFER) && (Reported > OriginalCapacity) &&
+    TestRequire (memcmp (Output + 1, Mock.Response, Capacity) == 0);
+  } else if ((Mock.InvokeResult == TEEC_ERROR_SHORT_BUFFER) && (Reported > OriginalCapacity) &&
              (Reported >= 10) && (Reported <= TEST_TPM_MAX))
   {
     TestRequire (Status == EFI_BUFFER_TOO_SMALL && Capacity == Reported);
@@ -80,6 +79,6 @@ LLVMFuzzerTestOneInput (
   }
 
   TestRequire (Output[0] == 0xA5 && Output[OriginalCapacity + 1] == 0xA5);
-  TestRequire (IsZeroBuffer (TestSavedResponse, TEST_TPM_MAX));
+  TestRequire (IsZeroBuffer (Mock.SavedResponse, TEST_TPM_MAX));
   return 0;
 }

@@ -1,7 +1,6 @@
 /** @file
   Host implementations of the EDK2 base services production code links:
-  BaseMemoryLib, MemoryAllocationLib, DebugLib, TimerLib and the BaseLib
-  string helpers in use.
+  BaseMemoryLib, MemoryAllocationLib, DebugLib and TimerLib.
 
   Pool allocations follow EDK2 semantics (a zero-size request returns a valid
   pointer) and are counted so tests can check for leaks across a scenario.
@@ -269,57 +268,3 @@ MicroSecondDelay (
   return MicroSeconds;
 }
 
-//
-// BaseLib string helpers
-//
-UINTN
-EFIAPI
-AsciiStrLen (
-  IN CONST CHAR8  *String
-  )
-{
-  return strlen (String);
-}
-
-UINTN
-EFIAPI
-AsciiStrnLenS (
-  IN CONST CHAR8  *String,
-  IN UINTN        MaxSize
-  )
-{
-  return (String == NULL) ? 0 : strnlen (String, MaxSize);
-}
-
-INTN
-EFIAPI
-AsciiStrCmp (
-  IN CONST CHAR8  *FirstString,
-  IN CONST CHAR8  *SecondString
-  )
-{
-  return strcmp (FirstString, SecondString);
-}
-
-RETURN_STATUS
-EFIAPI
-AsciiStrCpyS (
-  OUT CHAR8        *Destination,
-  IN  UINTN        DestMax,
-  IN  CONST CHAR8  *Source
-  )
-{
-  UINTN  Length;
-
-  if ((Destination == NULL) || (Source == NULL)) {
-    return RETURN_INVALID_PARAMETER;
-  }
-
-  Length = strnlen (Source, DestMax);
-  if ((DestMax == 0) || (Length >= DestMax)) {
-    return RETURN_BUFFER_TOO_SMALL;
-  }
-
-  memcpy (Destination, Source, Length + 1);
-  return RETURN_SUCCESS;
-}

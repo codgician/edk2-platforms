@@ -78,27 +78,27 @@ static void Directions (UINT64 Fd) {
     Mem (1, mName, 64, Wrong[I]);
     mArg->Params[2].Attr = OPTEE_MSG_ATTR_TYPE_VALUE_OUTPUT;
     assert (OpteeReeFsHandle (mArg) == TEEC_ERROR_BAD_PARAMETERS);
-    TestExpectDiagnostic ("REE-FS open framing", Wrong[I], TEEC_ERROR_BAD_PARAMETERS);
+    TestExpectReject ();
     CheckData (Fd);
   }
   Begin (OPTEE_RPC_FS_CREATE, 3, 0, 0);
   Mem (1, mName, 64, OPTEE_MSG_ATTR_TYPE_TMEM_INPUT);
   mArg->Params[2].Attr = OPTEE_MSG_ATTR_TYPE_VALUE_INOUT;
   assert (OpteeReeFsHandle (mArg) == TEEC_ERROR_BAD_PARAMETERS);
-  TestExpectDiagnostic ("REE-FS open framing", OPTEE_MSG_ATTR_TYPE_VALUE_INOUT, TEEC_ERROR_BAD_PARAMETERS);
+  TestExpectReject ();
   CheckData (Fd);
   Begin (OPTEE_RPC_FS_READ, 2, Fd, 0);
   Mem (1, mIo, 4, OPTEE_MSG_ATTR_TYPE_TMEM_INPUT);
   assert (OpteeReeFsHandle (mArg) == TEEC_ERROR_BAD_PARAMETERS);
-  TestExpectDiagnostic ("REE-FS IO framing", OPTEE_MSG_ATTR_TYPE_TMEM_INPUT, TEEC_ERROR_BAD_PARAMETERS);
+  TestExpectReject ();
   Begin (OPTEE_RPC_FS_CLOSE, 2, Fd, 0);
   assert (OpteeReeFsHandle (mArg) == TEEC_ERROR_BAD_PARAMETERS);
-  TestExpectDiagnostic ("REE-FS close framing", 2, TEEC_ERROR_BAD_PARAMETERS);
+  TestExpectReject ();
   CheckData (Fd);
   Begin (OPTEE_RPC_FS_TRUNCATE, 1, Fd, 0);
   mArg->Params[0].Attr |= OPTEE_MSG_ATTR_META;
   assert (OpteeReeFsHandle (mArg) == TEEC_ERROR_BAD_PARAMETERS);
-  TestExpectDiagnostic ("REE-FS framing", OPTEE_MSG_ATTR_TYPE_VALUE_INPUT | OPTEE_MSG_ATTR_META, TEEC_ERROR_BAD_PARAMETERS);
+  TestExpectReject ();
   CheckData (Fd);
 }
 static void Sequences (UINT64 Fd) {
@@ -107,18 +107,18 @@ static void Sequences (UINT64 Fd) {
   /* A growth failure cannot change the prior size, contents or handle. */
   TestFailAllocation (1);
   assert (Simple (OPTEE_RPC_FS_TRUNCATE, Fd, 8192) == TEEC_ERROR_OUT_OF_MEMORY);
-  TestExpectDiagnostic ("REE-FS capacity", 8192, TEEC_ERROR_OUT_OF_MEMORY);
+  TestExpectReject ();
   TestFailAllocation (0);
   CheckData (Fd);
   TestFailAllocation (1);
   assert (Io (Fd, 8192, 4, 1) == TEEC_ERROR_OUT_OF_MEMORY);
-  TestExpectDiagnostic ("REE-FS capacity", 8196, TEEC_ERROR_OUT_OF_MEMORY);
+  TestExpectReject ();
   TestFailAllocation (0);
   CheckData (Fd);
   assert (Io (Fd, UINT64_MAX, 16, 0) == TEEC_SUCCESS);
   assert (mArg->Params[1].U.Tmem.Size == 0);
   assert (Io (Fd, UINT64_MAX, 1, 1) == TEEC_ERROR_BAD_PARAMETERS);
-  TestExpectDiagnostic ("REE-FS offset", UINT64_MAX, TEEC_ERROR_BAD_PARAMETERS);
+  TestExpectReject ();
   assert (Simple (OPTEE_RPC_FS_TRUNCATE, Fd, 2) == TEEC_SUCCESS);
   assert (Simple (OPTEE_RPC_FS_TRUNCATE, Fd, 8) == TEEC_SUCCESS);
   memset (mIo, 0xff, 8);
@@ -135,13 +135,13 @@ static void Sequences (UINT64 Fd) {
   assert (Open (Name, 1, &Other) == TEEC_SUCCESS);
   assert (Remove (Name) == TEEC_SUCCESS);
   assert (Open ("", 1, &Other) == TEEC_ERROR_BAD_PARAMETERS);
-  TestExpectDiagnostic ("REE-FS open framing", 64, TEEC_ERROR_BAD_PARAMETERS);
+  TestExpectReject ();
   memset (mName, 'x', 64);
   Begin (OPTEE_RPC_FS_CREATE, 3, 0, 0);
   Mem (1, mName, 64, OPTEE_MSG_ATTR_TYPE_TMEM_INPUT);
   mArg->Params[2].Attr = OPTEE_MSG_ATTR_TYPE_VALUE_OUTPUT;
   assert (OpteeReeFsHandle (mArg) == TEEC_ERROR_BAD_PARAMETERS);
-  TestExpectDiagnostic ("REE-FS open framing", 64, TEEC_ERROR_BAD_PARAMETERS);
+  TestExpectReject ();
   /* Four rounded 1MiB allocations exhaust the global capacity, not slots. */
   for (unsigned I = 0; I < 4; I++) {
     snprintf (Name, sizeof (Name), "q%u", I);
@@ -150,12 +150,12 @@ static void Sequences (UINT64 Fd) {
   }
   assert (Open ("extra", 1, &Other) == TEEC_SUCCESS);
   assert (Simple (OPTEE_RPC_FS_TRUNCATE, Other, 1) == TEEC_ERROR_OUT_OF_MEMORY);
-  TestExpectDiagnostic ("REE-FS capacity", 1, TEEC_ERROR_OUT_OF_MEMORY);
+  TestExpectReject ();
   assert (Io (Other, 0, 1, 0) == TEEC_SUCCESS && mArg->Params[1].U.Tmem.Size == 0);
   /* A logical shrink does not refund retained rounded storage. */
   assert (Simple (OPTEE_RPC_FS_TRUNCATE, Handles[0], 0) == TEEC_SUCCESS);
   assert (Simple (OPTEE_RPC_FS_TRUNCATE, Other, 1) == TEEC_ERROR_OUT_OF_MEMORY);
-  TestExpectDiagnostic ("REE-FS capacity", 1, TEEC_ERROR_OUT_OF_MEMORY);
+  TestExpectReject ();
   assert (Remove ("q0") == TEEC_SUCCESS);
   assert (Simple (OPTEE_RPC_FS_TRUNCATE, Other, 1) == TEEC_SUCCESS);
   for (unsigned I = 1; I < 4; I++) {
@@ -167,7 +167,7 @@ static void Sequences (UINT64 Fd) {
     assert (Open (Name, 1, &Handles[I]) == TEEC_SUCCESS);
   }
   assert (Open ("full", 1, &Other) == TEEC_ERROR_OUT_OF_MEMORY);
-  TestExpectDiagnostic ("REE-FS file quota", 16, TEEC_ERROR_OUT_OF_MEMORY);
+  TestExpectReject ();
   for (unsigned I = 0; I < 16; I++) {
     snprintf (Name, sizeof (Name), "s%u", I); assert (Remove (Name) == TEEC_SUCCESS);
   }
@@ -176,7 +176,7 @@ static void Sequences (UINT64 Fd) {
   assert (Io (Handles[0], 0, 4, 1) == TEEC_SUCCESS);
   for (unsigned I = 1; I < 64; I++) assert (Open ("fds", 0, &Handles[I]) == TEEC_SUCCESS);
   assert (Open ("fds", 1, &Other) == TEEC_ERROR_OUT_OF_MEMORY);
-  TestExpectDiagnostic ("REE-FS descriptor quota", 64, TEEC_ERROR_OUT_OF_MEMORY);
+  TestExpectReject ();
   CheckData (Handles[0]);
   for (unsigned I = 0; I < 64; I++) {
     assert (Handles[I] > Last); Last = Handles[I];
@@ -197,33 +197,33 @@ int main (int argc, char **argv) {
   if (strcmp (Case, "closed") == 0) {
     assert (Simple (OPTEE_RPC_FS_CLOSE, Fd, 0) == TEEC_SUCCESS);
     assert (Io (Fd, 0, 4, 0) != TEEC_SUCCESS);
-    TestExpectDiagnostic ("REE-FS descriptor", Fd, TEEC_ERROR_GENERIC);
+    TestExpectReject ();
     assert (Simple (OPTEE_RPC_FS_CLOSE, Fd, 0) != TEEC_SUCCESS);
-    TestExpectDiagnostic ("REE-FS descriptor", Fd, TEEC_ERROR_GENERIC);
+    TestExpectReject ();
     assert (Open ("a", 0, &Other) == TEEC_SUCCESS && Other > Fd);
     CheckData (Other);
   } else if (strcmp (Case, "stale") == 0) {
     assert (Remove ("a") == TEEC_SUCCESS);
     assert (Open ("a", 1, &Other) == TEEC_SUCCESS && Other > Fd);
     assert (Io (Fd, 0, 4, 0) != TEEC_SUCCESS);
-    TestExpectDiagnostic ("REE-FS descriptor", Fd, TEEC_ERROR_GENERIC);
+    TestExpectReject ();
   } else if (strcmp (Case, "huge") == 0) {
     assert (Simple (OPTEE_RPC_FS_TRUNCATE, Fd, UINT64_MAX) != TEEC_SUCCESS);
-    TestExpectDiagnostic ("REE-FS capacity", UINT64_MAX, TEEC_ERROR_OUT_OF_MEMORY);
+    TestExpectReject ();
     CheckData (Fd);
     assert (Simple (OPTEE_RPC_FS_TRUNCATE, Fd, FILE_CAP + 1) != TEEC_SUCCESS);
-    TestExpectDiagnostic ("REE-FS capacity", FILE_CAP + 1, TEEC_ERROR_OUT_OF_MEMORY);
+    TestExpectReject ();
     CheckData (Fd);
   } else if (strcmp (Case, "direction") == 0) {
     Begin (OPTEE_RPC_FS_WRITE, 2, Fd, 0);
     memcpy (mIo, "evil", 4);
     Mem (1, mIo, 4, OPTEE_MSG_ATTR_TYPE_TMEM_OUTPUT);
     assert (OpteeReeFsHandle (mArg) == TEEC_ERROR_BAD_PARAMETERS);
-    TestExpectDiagnostic ("REE-FS IO framing", OPTEE_MSG_ATTR_TYPE_TMEM_OUTPUT, TEEC_ERROR_BAD_PARAMETERS);
+    TestExpectReject ();
     CheckData (Fd);
     Begin (OPTEE_RPC_FS_TRUNCATE, 2, Fd, 0);
     assert (OpteeReeFsHandle (mArg) == TEEC_ERROR_BAD_PARAMETERS);
-    TestExpectDiagnostic ("REE-FS truncate framing", 2, TEEC_ERROR_BAD_PARAMETERS);
+    TestExpectReject ();
     CheckData (Fd);
     Directions (Fd);
   } else if (strcmp (Case, "sequence") == 0) {

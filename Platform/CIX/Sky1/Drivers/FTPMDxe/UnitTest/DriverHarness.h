@@ -18,82 +18,79 @@
 #define TEST_TPM_MAX          0x1000
 #define TEST_OPEN_SCRIPT_MAX  4
 
-extern FTPM_INIT_PROTOCOL  *TestProtocol;
-extern EDKII_TPM2_REVOKE_PROTOCOL  *TestRevoke;
-extern UINTN               TestRevokedSignals;
-extern UINT8               TestResponse[TEST_TPM_MAX];
-extern UINTN               TestResponseBytes;
-extern UINTN               TestReturnedSize;
-extern TEEC_Result         TestInvokeResult;
-extern TEEC_Result         TestCloseResult;
-extern TEEC_Result         TestOpenResult;
-extern EFI_STATUS          TestEventResult;
-extern UINTN               TestEventFailCall;
-extern BOOLEAN             TestSerialOnly;
-extern EFI_STATUS          TestInstallResult;
-extern BOOLEAN             TestCloseSawReadinessRevoked;
-extern UINT32              TestLastDiagnosticCommands;
-extern UINT32              TestLastDiagnosticFailures;
-extern UINTN               TestInvocations;
-extern UINTN               TestCheckedCloses;
-extern UINTN               TestVariableWrites;
-extern BOOLEAN             TestAtEbs;
-extern BOOLEAN             TestHalted;
-extern BOOLEAN             TestCheckZeroResponse;
-extern UINT8               *TestCallerOutput;
-extern UINT8               *TestSavedCommand;
-extern UINT8               *TestSavedResponse;
-extern UINTN               TestSavedCommandSize;
-extern UINTN               TestSavedResponseSize;
-extern CHAR8               TestSerial[4096];
-extern UINTN               TestConsoleWrites;
-extern EFI_STATUS          TestClientResult;
-extern EFI_STATUS          TestReadyEventResult;
-extern UINTN               TestClosedEvents;
-extern OPTEE_CLIENT_DIAGNOSTICS  TestClientDiagnostics;
-extern EFI_STATUS          TestAcpiLocateResult;
-extern EFI_STATUS          TestAcpiInstallResult;
-extern BOOLEAN             TestAcpiCopyHidden;
-extern UINTN               TestAcpiUninstalls;
-extern CHAR8               TestStatusVariable[512];
-extern TEEC_Result         TestOpenScript[TEST_OPEN_SCRIPT_MAX];
-extern UINT32              TestOpenScriptOrigin[TEST_OPEN_SCRIPT_MAX];
-extern UINTN               TestOpenScriptLength;
-extern UINTN               TestOpenCalls;
-extern UINTN               TestStallCalls;
-extern UINTN               TestStalledMicroseconds;
-//
-// The TA's answer to FTPMDxe's TPM2_GetTestResult probe; vendor-style
-// success by default. Probe invocations are counted apart from TestInvocations.
-//
-extern BOOLEAN             TestSizeAtCapacity;
-extern TEEC_Result         TestProbeInvokeResult;
-extern UINT32              TestProbeResponseCode;
-extern UINT32              TestProbeTestResult;
-extern UINT8               TestProbeData[16];
-extern UINT16              TestProbeDataSize;
-extern UINT16              TestProbeDataSizeSkew;
-extern UINTN               TestProbes;
-//
-// The TA's answer to TA_FTPM_REVOKE, and a revocation requested from a
-// notification that interrupts a TPM command.
-//
-extern TEEC_Result         TestTaRevokeResult;
-extern UINT32              TestTaRevokeOrigin;
-extern UINTN               TestTaRevokes;
-extern BOOLEAN             TestRevokeDuringCommand;
+/** The driver's environment: scripted inputs first, then what it observed. **/
+typedef struct {
+  //
+  // OP-TEE and the TA. OpenScript, if set, answers one OpenSession attempt
+  // each; otherwise every open returns OpenResult from the TA. Response,
+  // ResponseBytes and ReturnedSize answer TPM commands; an upstream
+  // optee_ftpm TA (SizeAtCapacity) leaves the response memref size alone.
+  //
+  EFI_STATUS                  ClientResult;
+  TEEC_Result                 OpenResult;
+  TEEC_Result                 OpenScript[TEST_OPEN_SCRIPT_MAX];
+  UINT32                      OpenOrigins[TEST_OPEN_SCRIPT_MAX];
+  UINTN                       OpenScriptLength;
+  TEEC_Result                 InvokeResult;
+  UINT8                       Response[TEST_TPM_MAX];
+  UINTN                       ResponseBytes;
+  UINTN                       ReturnedSize;
+  BOOLEAN                     SizeAtCapacity;
+  BOOLEAN                     RevokeDuringCommand;
+  TEEC_Result                 CloseResult;
+  TEEC_Result                 TaRevokeResult;
+  UINT32                      TaRevokeOrigin;
+  OPTEE_CLIENT_DIAGNOSTICS    ClientDiagnostics;
+  //
+  // The TA's answer to the TPM2_GetTestResult probe: vendor-style success
+  // by default.
+  //
+  TEEC_Result                 ProbeInvokeResult;
+  UINT32                      ProbeResponseCode;
+  UINT32                      ProbeTestResult;
+  UINT8                       ProbeData[16];
+  UINT16                      ProbeDataSize;
+  UINT16                      ProbeDataSizeSkew;
+  //
+  // DXE services.
+  //
+  EFI_STATUS                  EventResult;
+  UINTN                       EventFailCall;  ///< 0: every registration.
+  EFI_STATUS                  ReadyEventResult;
+  EFI_STATUS                  InstallResult;
+  EFI_STATUS                  AcpiLocateResult;
+  EFI_STATUS                  AcpiInstallResult;
+  BOOLEAN                     AcpiCopyHidden;
+  //
+  // Observations.
+  //
+  FTPM_INIT_PROTOCOL          *Protocol;
+  EDKII_TPM2_REVOKE_PROTOCOL  *Revoke;
+  UINT8                       *CallerOutput;  ///< Must never be the TA's buffer.
+  UINT8                       *SavedResponse; ///< The TA's response buffer.
+  UINTN                       OpenCalls;
+  UINTN                       StallCalls;
+  UINTN                       StalledMicroseconds;
+  UINTN                       Probes;
+  UINTN                       Invocations;    ///< TPM commands, probe excluded.
+  UINTN                       TaRevokes;
+  UINTN                       CheckedCloses;
+  BOOLEAN                     CloseSawRevokedReadiness;
+  UINTN                       ClosedEvents;
+  UINTN                       EventCalls;
+  UINTN                       RevokedSignals;
+  UINTN                       VariableWrites;
+  UINTN                       ConsoleWrites;
+  UINTN                       AcpiUninstalls;
+  BOOLEAN                     SerialOnly;
+  BOOLEAN                     AtEbs;
+  CHAR8                       Serial[4096];
+  CHAR8                       StatusVariable[512];
+} TEST_MOCK;
 
-/** The installed OEMF text after OS-side checks, or NULL if absent. **/
-CONST CHAR8 *
-TestAcpiStatusText (
-  VOID
-  );
+extern TEST_MOCK  Mock;
 
-BOOLEAN
-TestPrivateReady (
-  VOID
-  );
-
+/** Fresh mocks and driver globals, as the image loader leaves them. **/
 VOID
 TestReset (
   VOID
@@ -105,6 +102,12 @@ TestStart (
   );
 
 VOID
+TestReadyToBoot (
+  VOID
+  );
+
+/** DXE Core signals this group once, on the first ExitBootServices call. **/
+VOID
 TestBeforeExitBootServices (
   VOID
   );
@@ -114,13 +117,26 @@ TestExitBootServices (
   VOID
   );
 
-VOID
-TestReadyToBoot (
+BOOLEAN
+TestSessionStillOpen (
   VOID
   );
 
+/** The transport accepts commands; also for an unpublished protocol. **/
 BOOLEAN
-TestSessionStillOpen (
+TestUsable (
+  VOID
+  );
+
+/** The installed OEMF text after the OS-side checks, or NULL if absent. **/
+CONST CHAR8 *
+TestAcpiStatusText (
+  VOID
+  );
+
+/** OEMF's revision, announcing the appended fields. **/
+UINT8
+TestAcpiStatusRevision (
   VOID
   );
 
