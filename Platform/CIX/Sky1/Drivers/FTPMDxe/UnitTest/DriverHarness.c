@@ -8,7 +8,6 @@
 #include <stdio.h>
 #include "DriverHarness.h"
 #include <setjmp.h>
-#include <Library/Tpm2CommandLib.h>
 #include <Library/PrintLib.h>
 #include <Library/UefiLib.h>
 #include <Library/SerialPortLib.h>
@@ -17,6 +16,10 @@
 
 EFI_GUID                     gOpteeFtpmTaGuid;
 EFI_GUID                     gCixFtpmInitProtocolGuid = CIX_FTPM_INIT_PROTOCOL_GUID;
+EFI_GUID                     gEdkiiTpm2RevokeProtocolGuid    = EDKII_TPM2_REVOKE_PROTOCOL_GUID;
+EFI_GUID                     gEdkiiTpm2RevokedEventGroupGuid = EDKII_TPM2_REVOKED_EVENT_GROUP_GUID;
+EDKII_TPM2_REVOKE_PROTOCOL   *TestRevoke;
+UINTN                        TestRevokedSignals;
 EFI_GUID                     gEfiEventBeforeExitBootServicesGuid;
 EFI_GUID                     gEfiEventExitBootServicesGuid;
 EFI_GUID                     gEfiAcpiTableProtocolGuid = EFI_ACPI_TABLE_PROTOCOL_GUID;
@@ -48,11 +51,6 @@ UINTN                        TestConsoleWrites;
 EFI_STATUS                   TestClientResult;
 EFI_STATUS                   TestReadyEventResult;
 UINTN                        TestClosedEvents;
-UINTN                        TestCapExtends;
-EFI_STATUS                   TestCapResult;
-TEEC_Result                  TestCapDiscoveryResult;
-BOOLEAN                      TestCapMalformedFrame;
-UINTN                        TestCapFailPcr;
 STATIC EFI_BOOT_SERVICES     mBootServices;
 STATIC EFI_RUNTIME_SERVICES  mRuntimeServices;
 EFI_BOOT_SERVICES            *gBS = &mBootServices;
@@ -207,10 +205,13 @@ MockInstall (
   va_start (Args, Handle);
   TestRequire (va_arg (Args, EFI_GUID *) == &gCixFtpmInitProtocolGuid);
   TestProtocol = va_arg (Args, FTPM_INIT_PROTOCOL *);
+  TestRequire (va_arg (Args, EFI_GUID *) == &gEdkiiTpm2RevokeProtocolGuid);
+  TestRevoke = va_arg (Args, EDKII_TPM2_REVOKE_PROTOCOL *);
   TestRequire (va_arg (Args, VOID *) == NULL);
   va_end (Args);
   if (EFI_ERROR (TestInstallResult)) {
     TestProtocol = NULL;
+    TestRevoke   = NULL;
   }
 
   return TestInstallResult;
@@ -513,60 +514,9 @@ TEEC_InvokeCommand (
     TestRequire (IsZeroBuffer (TestSavedResponse, TestSavedResponseSize));
   }
 
-  // Script only the TA boundary: command serialization, the private bridge,
-  // checked TA framing and both command parsers are production code.
-  if (EFI_ERROR (TestInstallResult)) {
-    STATIC CONST UINT8 PcrResponse[] = {
-      0x80, 0x01, 0, 0, 0, 25, 0, 0, 0, 0,
-      0, 0, 0, 0, 5, 0, 0, 0, 1, 0, 0x0b, 3, 0xff, 0xff, 0xff
-    };
-    STATIC CONST UINT8 ExtendResponse[] = {
-      0x80, 0x02, 0, 0, 0, 19, 0, 0, 0, 0,
-      0, 0, 0, 0, 0, 0, 0, 0, 0
-    };
-    STATIC CONST UINT8 ExpectedDigest[32] = {
-      0x67, 0xab, 0xdd, 0x72, 0x10, 0x24, 0xf0, 0xff,
-      0x4e, 0x0b, 0x3f, 0x4c, 0x2f, 0xc1, 0x3b, 0xc5,
-      0xba, 0xd4, 0x2d, 0x0b, 0x78, 0x51, 0xd4, 0x56,
-      0xd8, 0x8d, 0x20, 0x3d, 0x15, 0xaa, 0xa4, 0x50
-    };
-    UINT32 Code = SwapBytes32 (ReadUnaligned32 ((UINT32 *)(TestSavedCommand + 6)));
-    TestRequire (!TestAtEbs && TestProtocol == NULL);
-    TestRequire (FtpmGetStatus (&mFtpmProtocol));
-    TestRequire (TestSavedResponse == mResponseBuffer);
-    TestRequire (IsZeroBuffer (TestSavedResponse, TestSavedResponseSize));
-    if (Code == TPM_CC_GetCapability) {
-      TestRequire (TestSavedCommandSize == 22);
-      TestRequire (SwapBytes32 (ReadUnaligned32 ((UINT32 *)(TestSavedCommand + 10))) == TPM_CAP_PCRS);
-      memcpy (TestSavedResponse, PcrResponse, sizeof (PcrResponse));
-      Operation->params[1].tmpref.size = sizeof (PcrResponse);
-      if (TestCapMalformedFrame) {
-        TestSavedResponse[5]--;
-      }
-      *Origin = TEEC_ORIGIN_TRUSTED_APP;
-      return TestCapDiscoveryResult;
-    }
-    TestRequire (Code == TPM_CC_PCR_Extend && TestSavedCommandSize == 65);
-    TestRequire (SwapBytes32 (ReadUnaligned32 ((UINT32 *)(TestSavedCommand + 10))) == TestCapExtends);
-    TestRequire (SwapBytes32 (ReadUnaligned32 ((UINT32 *)(TestSavedCommand + 14))) == 9);
-    TestRequire (SwapBytes32 (ReadUnaligned32 ((UINT32 *)(TestSavedCommand + 18))) == TPM_RS_PW);
-    TestRequire (IsZeroBuffer (TestSavedCommand + 22, 5));
-    TestRequire (SwapBytes32 (ReadUnaligned32 ((UINT32 *)(TestSavedCommand + 27))) == 1);
-    TestRequire (SwapBytes16 (ReadUnaligned16 ((UINT16 *)(TestSavedCommand + 31))) == TPM_ALG_SHA256);
-    TestRequire (memcmp (TestSavedCommand + 33, ExpectedDigest, sizeof (ExpectedDigest)) == 0);
-    memcpy (TestSavedResponse, ExtendResponse, sizeof (ExtendResponse));
-    Operation->params[1].tmpref.size = sizeof (ExtendResponse);
-    if ((TestCapExtends == TestCapFailPcr) && EFI_ERROR (TestCapResult)) {
-      TestSavedResponse[9] = 1;
-    }
-    TestCapExtends++;
-    *Origin = TEEC_ORIGIN_TRUSTED_APP;
-    return TEEC_SUCCESS;
-  }
-
   if (TestRevokeDuringCommand) {
     // A higher-TPL notification revokes while this command runs.
-    TestRequire (mFtpmProtocol.Revoke (&mFtpmProtocol, "nested revocation", EFI_DEVICE_ERROR) == EFI_SUCCESS);
+    TestRequire (mRevokeProtocol.RevokeForBoot ("nested revocation", EFI_DEVICE_ERROR) == EFI_SUCCESS);
   }
 
   memcpy (
@@ -655,6 +605,7 @@ TestReset (
   mLastFailure                 = 0;
   mLastFailureOrigin           = 0;
   TestProtocol                 = NULL;
+  TestRevoke                   = NULL;
   mEbsCallback                 = NULL;
   mBeforeEbsCallback           = NULL;
   mBeforeEbsSignaled           = FALSE;
@@ -741,13 +692,32 @@ TestReset (
   TestClientResult = EFI_SUCCESS;
   TestReadyEventResult = EFI_SUCCESS;
   TestClosedEvents = 0;
-  TestCapExtends = 0;
-  TestCapResult = EFI_SUCCESS;
-  TestCapDiscoveryResult = TEEC_SUCCESS;
-  TestCapMalformedFrame = FALSE;
-  TestCapFailPcr = 0;
+  TestRevokedSignals = 0;
   mConOut.OutputString = MockOutputString;
   mSystemTable.ConOut = &mConOut;
+}
+
+/** Tcg2Dxe's listener: a revocation outside ExitBootServices reports it. **/
+EFI_STATUS EFIAPI
+EfiEventGroupSignal (
+  CONST EFI_GUID  *Group
+  )
+{
+  TestRequire (Group == &gEdkiiTpm2RevokedEventGroupGuid && !InEbsPath ());
+  TestRevokedSignals++;
+  return EFI_SUCCESS;
+}
+
+/** Tpm2CommandLib consumers reach the driver as FTpmDeviceLib does. **/
+EFI_STATUS EFIAPI
+Tpm2SubmitCommand (
+  UINT32  InputSize,
+  UINT8   *Input,
+  UINT32  *OutputSize,
+  UINT8   *Output
+  )
+{
+  return mFtpmProtocol.SubmitCommand (&mFtpmProtocol, InputSize, Input, OutputSize, Output);
 }
 
 EFI_STATUS

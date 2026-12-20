@@ -50,7 +50,7 @@ FirmwareMeasureStatus (
   @retval EFI_SUCCESS    Every extracted volume was measured.
   @retval EFI_NOT_FOUND  PrePi published no extracted volume.
   @return                The TCG2 measurement error. Tcg2Dxe has then already
-                         capped PCRs 0-7 and reported its decision.
+                         revoked the TPM and reported its decision.
 **/
 EFI_STATUS
 EFIAPI

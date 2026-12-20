@@ -1,6 +1,6 @@
 ## @file
 #  Loads CIX's fTPM trusted application into OP-TEE and produces
-#  FTPM_INIT_PROTOCOL for FTpmDeviceLib.
+#  FTPM_INIT_PROTOCOL for FTpmDeviceLib and EDKII_TPM2_REVOKE_PROTOCOL.
 #
 #  SPDX-License-Identifier: BSD-2-Clause-Patent
 ##
@@ -15,8 +15,6 @@
 
 [Sources]
   FTPMDxe.c
-  ../../Library/PlatformBootManagerLib/TpmBootCap.h
-  ../../Library/PlatformBootManagerLib/TpmFailureDigest.h
   ../../Library/OpteeClientApiLib/OpteeClientDiagnostics.h
 
 [Packages]
@@ -31,8 +29,6 @@
   OpteeClientApiLib
   PrintLib
   SerialPortLib
-  Tpm2CommandLib
-  Tpm2DeviceLib
   UefiBootServicesTableLib
   UefiDriverEntryPoint
   UefiLib
@@ -42,9 +38,11 @@
   gEfiEventBeforeExitBootServicesGuid  ## CONSUMES ## Event
   gEfiEventExitBootServicesGuid    ## CONSUMES ## Event
   gOpteeFtpmTaGuid                 ## CONSUMES
+  gEdkiiTpm2RevokedEventGroupGuid  ## SOMETIMES_PRODUCES ## Event
 
 [Protocols]
   gCixFtpmInitProtocolGuid         ## PRODUCES
+  gEdkiiTpm2RevokeProtocolGuid     ## PRODUCES
   gEfiAcpiTableProtocolGuid        ## SOMETIMES_CONSUMES
   gEfiAcpiSdtProtocolGuid          ## SOMETIMES_CONSUMES
 

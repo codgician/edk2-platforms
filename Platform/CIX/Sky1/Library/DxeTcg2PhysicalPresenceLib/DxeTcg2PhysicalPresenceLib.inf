@@ -54,10 +54,8 @@
 
 [Protocols]
   gEfiTcg2ProtocolGuid                 ## SOMETIMES_CONSUMES
-  gEdkiiVariableLockProtocolGuid       ## SOMETIMES_CONSUMES
 
 [Pcd]
-  gEfiSecurityPkgTokenSpaceGuid.PcdTcg2PhysicalPresenceFlags       ## SOMETIMES_CONSUMES
   gCixPlatformTokenSpaceGuid.PcdTPMPPIMemoryBase
   gEfiSecurityPkgTokenSpaceGuid.PcdTcg2HashAlgorithmBitmap
 
@@ -65,6 +63,4 @@
   ## SOMETIMES_CONSUMES ## HII
   ## SOMETIMES_PRODUCES ## Variable:L"Tcg2PhysicalPresence"
   ## SOMETIMES_CONSUMES ## Variable:L"Tcg2PhysicalPresence"
-  ## SOMETIMES_PRODUCES ## Variable:L"Tcg2PhysicalPresenceFlags"
-  ## SOMETIMES_CONSUMES ## Variable:L"Tcg2PhysicalPresenceFlags"
   gEfiTcg2PhysicalPresenceGuid

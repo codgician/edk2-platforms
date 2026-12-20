@@ -94,33 +94,12 @@ EFI_STATUS
   OUT FTPM_START_FAILURE  *Failure
   );
 
-/**
-  Revoke the firmware TPM for the rest of this boot, by every means
-  available: the TA refuses every later command and session
-  (TA_FTPM_REVOKE), the firmware transport refuses every later command, and
-  the session is held through ExitBootServices so that the OS cannot open
-  the single-session TA. One-way and idempotent; the first reason is kept.
-
-  @param[in] Reason  Why PCR protection is unproven, for diagnostics.
-  @param[in] Status  The failure that left it unproven.
-
-  @retval EFI_SUCCESS  No later TPM command is served in this boot.
-**/
-typedef
-EFI_STATUS
-(EFIAPI* FTPM_REVOKE) (
-  IN FTPM_INIT_PROTOCOL  *This,
-  IN CONST CHAR8         *Reason,
-  IN EFI_STATUS          Status
-  );
-
 struct _FTPM_INIT_PROTOCOL {
     GET_FTPM_SESSION          GetFTPMSession;
     FTPM_OPEN_SESSION         FTPMOpenSession;
     FTPM_GET_STATUS           GetFTPMStatus;
     FTPM_SUBMIT_COMMAND       SubmitCommand;
     FTPM_REPORT_START_FAILURE ReportStartFailure;
-    FTPM_REVOKE               Revoke;
 };
 
 extern EFI_GUID  gCixFtpmInitProtocolGuid;

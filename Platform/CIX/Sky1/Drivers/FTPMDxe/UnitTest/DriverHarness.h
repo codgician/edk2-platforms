@@ -12,12 +12,15 @@
 #include <Library/tee_client_api.h>
 #include <Library/BaseMemoryLib.h>
 #include <Protocol/FTPMInitProtocol.h>
+#include <Protocol/Tpm2Revoke.h>
 #include "../../../Library/OpteeClientApiLib/OpteeClientDiagnostics.h"
 
 #define TEST_TPM_MAX          0x1000
 #define TEST_OPEN_SCRIPT_MAX  4
 
 extern FTPM_INIT_PROTOCOL  *TestProtocol;
+extern EDKII_TPM2_REVOKE_PROTOCOL  *TestRevoke;
+extern UINTN               TestRevokedSignals;
 extern UINT8               TestResponse[TEST_TPM_MAX];
 extern UINTN               TestResponseBytes;
 extern UINTN               TestReturnedSize;
@@ -47,11 +50,6 @@ extern UINTN               TestConsoleWrites;
 extern EFI_STATUS          TestClientResult;
 extern EFI_STATUS          TestReadyEventResult;
 extern UINTN               TestClosedEvents;
-extern UINTN               TestCapExtends;
-extern EFI_STATUS          TestCapResult;
-extern TEEC_Result         TestCapDiscoveryResult;
-extern BOOLEAN             TestCapMalformedFrame;
-extern UINTN               TestCapFailPcr;
 extern OPTEE_CLIENT_DIAGNOSTICS  TestClientDiagnostics;
 extern EFI_STATUS          TestAcpiLocateResult;
 extern EFI_STATUS          TestAcpiInstallResult;

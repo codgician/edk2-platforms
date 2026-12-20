@@ -38,18 +38,16 @@
 #include <Guid/TpmInstance.h>
 #include <Library/CixPostCodeLib.h>
 #include <Library/Tcg2PhysicalPresenceLib.h>
-#include <Library/Tpm2CommandLib.h>
 #include <Library/Tpm2DeviceLib.h>
 #include <Library/TpmPlatformHierarchyLib.h>
-#include <Library/Tpm2RevokeLib.h>
 #include <Library/PrintLib.h>
 #include <Library/SerialPortLib.h>
 #include <Protocol/FTPMInitProtocol.h>
 #include <Protocol/SerialIo.h>
 #include <Protocol/Tcg2Protocol.h>
+#include <Protocol/Tpm2Revoke.h>
 #include <PlatformSetupVar.h>
 #include "PlatformBm.h"
-#include "TpmBootCap.h"
 
 //
 // How long a failed-TPM warning stays up before boot continues.
@@ -978,42 +976,6 @@ PlatformTpmWarnFailed (
 }
 
 /**
-  Cap PCRs 0-7. If the cap is unproven, revoke the TPM for this boot rather
-  than release control with unproven PCR state; stop only if the platform
-  cannot revoke it.
-
-  @retval TRUE   The TPM was revoked; the caller must warn.
-  @retval FALSE  PCRs 0-7 are capped.
-**/
-STATIC
-BOOLEAN
-PlatformTpmCapOrRevoke (
-  VOID
-  )
-{
-  EFI_STATUS  Status;
-  EFI_STATUS  RevokeStatus;
-
-  Status = PlatformTpmCapPcrs ();
-  if (!EFI_ERROR (Status)) {
-    PlatformTpmStatus ("PCRs 0-7 capped, continuing", EFI_SUCCESS);
-    return FALSE;
-  }
-
-  PlatformTpmStatus ("PCR cap failed", Status);
-  RevokeStatus = Tpm2RevokeForBoot ("boot manager PCR cap failed", Status);
-  if (EFI_ERROR (RevokeStatus)) {
-    PlatformTpmStatus ("TPM revocation failed, boot stopped", RevokeStatus);
-    for (;;) {
-      CpuDeadLoop ();
-    }
-  }
-
-  PlatformTpmStatus ("TPM revoked for this boot, continuing", Status);
-  return TRUE;
-}
-
-/**
   Join every built-in console to the console splitter, so that a pending
   physical-presence prompt and its confirmation reach any local operator:
   the SerialDxe terminal, the GOP, and keyboards on the SoC USB controllers.
@@ -1069,12 +1031,45 @@ PlatformConnectLocalConsoles (
 }
 
 /**
+  Revoke the TPM for this boot rather than release control with unproven PCR
+  state, then warn on every local console. Stop only if the platform cannot
+  revoke it.
+**/
+STATIC
+VOID
+PlatformTpmRevoke (
+  IN CONST CHAR8  *Reason,
+  IN EFI_STATUS   Status
+  )
+{
+  EDKII_TPM2_REVOKE_PROTOCOL  *Revoke;
+  EFI_STATUS                  RevokeStatus;
+
+  PlatformTpmStatus (Reason, Status);
+  RevokeStatus = gBS->LocateProtocol (&gEdkiiTpm2RevokeProtocolGuid, NULL, (VOID **)&Revoke);
+  if (!EFI_ERROR (RevokeStatus)) {
+    RevokeStatus = Revoke->RevokeForBoot (Reason, Status);
+  }
+
+  if (EFI_ERROR (RevokeStatus)) {
+    PlatformTpmStatus ("TPM revocation failed, boot stopped", RevokeStatus);
+    for (;;) {
+      CpuDeadLoop ();
+    }
+  }
+
+  PlatformTpmStatus ("TPM revoked for this boot, continuing", Status);
+  PlatformConnectLocalConsoles ();
+  PlatformTpmWarnFailed ();
+}
+
+/**
   Tcg2 is missing or reports no TPM. Without a configured TPM that is an
   intentional unmeasured boot. The built-in fTPM is configured whenever it is
   compiled in and the TPM 2.0 instance is not deselected; then this is a
   failure, reported on every local console before any third-party code runs.
 
-  @param[in] Tcg2Missing  No Tcg2 protocol exists, so nobody capped the PCRs.
+  @param[in] Tcg2Missing  No Tcg2 protocol exists, so nobody revoked a live TPM.
 **/
 STATIC
 VOID
@@ -1100,12 +1095,12 @@ PlatformTpmUnavailable (
 
   Status = Tpm2RequestUseTpm ();
   if (Tcg2Missing && !EFI_ERROR (Status)) {
-    // A live transport is a detected TPM: cap it like any other.
-    PlatformTpmStatus ("fTPM live without Tcg2, attempting PCR cap", EFI_NOT_STARTED);
-    PlatformTpmCapOrRevoke ();
-  } else {
-    PlatformTpmStatus ("configured fTPM failed, boot not measured", EFI_ERROR (Status) ? Status : EFI_NOT_STARTED);
+    // A live transport is a detected TPM.
+    PlatformTpmRevoke ("fTPM live without Tcg2", EFI_NOT_STARTED);
+    return;
   }
+
+  PlatformTpmStatus ("configured fTPM failed, boot not measured", EFI_ERROR (Status) ? Status : EFI_NOT_STARTED);
 
   PlatformConnectLocalConsoles ();
   PlatformTpmWarnFailed ();
@@ -1115,7 +1110,7 @@ PlatformTpmUnavailable (
   Process physical presence and protect platform authorization before BDS can
   dispatch deferred images, PCI option ROMs or any load option.
 
-  A detected TPM is never treated as absent: failing to query it caps PCRs.
+  A detected TPM is never treated as absent: failing to query it revokes it.
   A configured fTPM that failed is reported, not treated as absent; see
   PlatformTpmUnavailable. A request that needs confirmation and the failure
   warning are shown on every built-in console; see PlatformConnectLocalConsoles.
@@ -1143,12 +1138,7 @@ PlatformTpmBootGate (
   }
 
   if (EFI_ERROR (Status)) {
-    PlatformTpmStatus ("Tcg2 unavailable, attempting PCR cap", Status);
-    if (PlatformTpmCapOrRevoke ()) {
-      PlatformConnectLocalConsoles ();
-      PlatformTpmWarnFailed ();
-    }
-
+    PlatformTpmRevoke ("Tcg2 unavailable", Status);
     return;
   }
 
@@ -1164,21 +1154,8 @@ PlatformTpmBootGate (
   Tcg2PhysicalPresenceLibProcessRequest (NULL);
   Status = ConfigureTpmPlatformHierarchy ();
   if (EFI_ERROR (Status)) {
-    PlatformTpmStatus ("hierarchy protection failed, trying disable", Status);
-    Status = Tpm2HierarchyControl (TPM_RH_PLATFORM, NULL, TPM_RH_PLATFORM, NO);
-    if (EFI_ERROR (Status)) {
-      PlatformTpmStatus ("hierarchy disable failed, attempting PCR cap", Status);
-    } else {
-      PlatformTpmStatus ("platform hierarchy disabled", EFI_SUCCESS);
-    }
-
-    // Disabling protects platform authorization, but a hierarchy failure
-    // still requires an unrecoverable PCR chain under recovery-boot policy.
-    // A TPM that Tcg2Dxe revoked refuses all of this and ends up here too.
-    if (PlatformTpmCapOrRevoke ()) {
-      PlatformConnectLocalConsoles ();
-      PlatformTpmWarnFailed ();
-    }
+    // A TPM that FTPMDxe stopped serving fails here too.
+    PlatformTpmRevoke ("hierarchy protection failed", Status);
   } else {
     PlatformTpmStatus ("platform hierarchy protected", EFI_SUCCESS);
   }
