@@ -96,6 +96,7 @@ STATIC struct {
   UINTN                              Step;
   UINTN                              EndOfDxe, Pp, Hierarchy, Revoke, Warning, Restore, Pause, Dispatch;
   UINTN                              Vars, SerialTerminal, Gop, Usb;
+  UINTN                              SerialVars, GopVars, UsbVars; ///< Paths registered at each connect.
   UINTN                              EndOfDxeCount, RevokeCount, ReportCount, PpCount, RedCount;
   UINTN                              StallMicroseconds;
   CONST CHAR8                        *RevokeReason;
@@ -106,6 +107,8 @@ STATIC struct {
   UINTN                              VarCount;
   CHAR8                              Serial[4096];
   CHAR8                              Console[4096];
+  CHAR8                              SerialRed[4096]; ///< What each sink received while red.
+  CHAR8                              ConsoleRed[4096];
   EFI_SIMPLE_TEXT_OUTPUT_MODE        Mode;
   EFI_SIMPLE_TEXT_INPUT_PROTOCOL     Input;
   EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL    Output;
@@ -252,7 +255,6 @@ SetAttribute (
   )
 {
   if (Attribute == RED) {
-    At (&m.Warning);
     m.RedCount++;
   } else if (m.Warning != 0) {
     At (&m.Restore);
@@ -321,6 +323,19 @@ HandleProtocol (
   return EFI_SUCCESS;
 }
 
+/** A console joins: ConPlatform admits it only if its path is registered now. **/
+STATIC VOID
+Connected (
+  UINTN  *Step,
+  UINTN  *Vars
+  )
+{
+  if (*Step == 0) {
+    At (Step);
+    *Vars = m.VarCount;
+  }
+}
+
 STATIC EFI_STATUS EFIAPI
 ConnectController (
   EFI_HANDLE                Handle,
@@ -334,13 +349,18 @@ ConnectController (
     // Recursion lets ConPlatform and ConSplitter adopt the terminal child.
     assert_ptr_equal (Path, &mSerialConsole.TermType.Header);
     assert_true (Recursive);
-    At (&m.SerialTerminal);
+    Connected (&m.SerialTerminal, &m.SerialVars);
     return EFI_SUCCESS;
   }
 
   assert_null (Path);
   assert_false (Recursive);
-  At ((Handle == GOP_HANDLE) ? &m.Gop : &m.Usb);
+  if (Handle == GOP_HANDLE) {
+    Connected (&m.Gop, &m.GopVars);
+  } else {
+    Connected (&m.Usb, &m.UsbVars);
+  }
+
   return EFI_SUCCESS;
 }
 
@@ -394,13 +414,29 @@ Append (
   Text[Used + Size] = 0;
 }
 
+/** A sink received Bytes; the warning is what it received while red. **/
+STATIC VOID
+Receive (
+  CHAR8        *All,
+  CHAR8        *Red,
+  CONST CHAR8  *Bytes,
+  UINTN        Size
+  )
+{
+  Append (All, Bytes, Size);
+  if ((m.Mode.Attribute == RED) && (Size != 0)) {
+    At (&m.Warning);
+    Append (Red, Bytes, Size);
+  }
+}
+
 UINTN EFIAPI
 SerialPortWrite (
   UINT8  *Buffer,
   UINTN  Size
   )
 {
-  Append (m.Serial, (CONST CHAR8 *)Buffer, Size);
+  Receive (m.Serial, m.SerialRed, (CONST CHAR8 *)Buffer, Size);
   return Size;
 }
 
@@ -414,7 +450,7 @@ OutputString (
 
   for ( ; *Text != 0; Text++) {
     Ch = (CHAR8)*Text;
-    Append (m.Console, &Ch, 1);
+    Receive (m.Console, m.ConsoleRed, &Ch, 1);
   }
 
   return EFI_SUCCESS;
@@ -458,13 +494,15 @@ EFI_DEVICE_PATH_PROTOCOL *EFIAPI DevicePathFromHandle (EFI_HANDLE Handle) { retu
 BOOLEAN EFIAPI PostCodeEnabled (VOID) { abort (); }
 UINT32 EFIAPI PostCode (POST_CODE_KEY Value) { abort (); }
 
+/** Path was among the first Count console-variable updates. **/
 STATIC BOOLEAN
 Registered (
   CONSOLE_TYPE  Type,
-  VOID          *Path
+  VOID          *Path,
+  UINTN         Count
   )
 {
-  for (UINTN Index = 0; Index < m.VarCount; Index++) {
+  for (UINTN Index = 0; Index < Count; Index++) {
     if ((m.VarType[Index] == Type) && (m.VarPath[Index] == Path)) {
       return TRUE;
     }
@@ -474,25 +512,26 @@ Registered (
 }
 
 /**
-  Every built-in console joined the splitter before the step at Before: the
-  built-in paths were registered, so ConPlatform admits them, then serial,
-  GOP and the USB hosts EndOfDxe registered were connected.
+  Every built-in console joined the splitter before the step at Before:
+  serial, GOP and the USB hosts EndOfDxe registered were connected, each with
+  its built-in paths already registered, so ConPlatform admits it.
 **/
 STATIC VOID
 AssertConsolesBefore (
   UINTN  Before
   )
 {
-  BOOLEAN  Serial = !EFI_ERROR (m.Row->Serial) && !m.Row->SerialPartial;
+  BOOLEAN  Serial   = !EFI_ERROR (m.Row->Serial) && !m.Row->SerialPartial;
+  UINTN    AtSerial = Serial ? m.SerialVars : m.VarCount;
 
-  assert_true (Registered (ConIn, &mUsbKeyboard));
-  assert_true (Registered (ConIn, &mSerialConsole));
-  assert_true (Registered (ConOut, &mSerialConsole));
-  assert_true (Registered (ErrOut, &mSerialConsole));
-  assert_true (Registered (ConOut, &mGopPath));
+  assert_true (Registered (ConIn, &mSerialConsole, AtSerial));
+  assert_true (Registered (ConOut, &mSerialConsole, AtSerial));
+  assert_true (Registered (ErrOut, &mSerialConsole, AtSerial));
+  assert_true (Registered (ConOut, &mGopPath, m.GopVars));
+  assert_true (Registered (ErrOut, &mGopPath, m.GopVars));
+  assert_true (Registered (ConIn, &mUsbKeyboard, m.UsbVars));
   // A partial match must not start TerminalDxe on another serial device.
   assert_int_equal (m.SerialTerminal != 0, Serial);
-  assert_true (m.Vars != 0 && (!Serial || m.Vars < m.SerialTerminal) && m.Vars < m.Gop && m.Vars < m.Usb);
   assert_true (m.SerialTerminal < Before && m.Gop < Before && m.Usb < Before);
 }
 
@@ -571,8 +610,8 @@ Gate (
     assert_true (Row->Confirm || m.Revoke < m.EndOfDxe);
   }
 
-  // The warning: on every console, in red, then the attribute restored and
-  // a pause to read it, all before the dispatch boundary.
+  // The warning: written in red, then the attribute restored and a pause to
+  // read it, all before the dispatch boundary.
   assert_int_equal (m.Warning != 0, Row->Warned);
   if (!Row->Warned) {
     assert_int_equal (m.StallMicroseconds, 0);
@@ -585,12 +624,16 @@ Gate (
   assert_true (m.Warning < m.Restore && m.Restore < m.Pause && m.Pause < m.Dispatch);
   assert_int_equal (m.Mode.Attribute, NORMAL);
   assert_true (m.StallMicroseconds >= 1000000);
-  if (Row->Detail != NULL) {
-    assert_non_null (strstr (m.Console, Row->Detail));
-  }
+  // Every local console shows, in red, the warning and its cause: the
+  // revocation reason, or else the start failure or missing status.
+  assert_true (Row->Detail != NULL || m.RevokeReason != NULL);
+  CONST CHAR8  *Red[] = { m.SerialRed, m.ConsoleRed };
 
-  if (m.RevokeReason != NULL) {
-    assert_non_null (strstr (m.Console, m.RevokeReason));
+  for (UINTN Sink = 0; Sink < ARRAY_SIZE (Red); Sink++) {
+    assert_non_null (strstr (Red[Sink], "*** WARNING: the firmware TPM failed"));
+    assert_non_null (strstr (Red[Sink], "This boot is NOT measured"));
+    assert_true (Row->Detail == NULL || strstr (Red[Sink], Row->Detail) != NULL);
+    assert_true (m.RevokeReason == NULL || strstr (Red[Sink], m.RevokeReason) != NULL);
   }
 }
 
@@ -628,7 +671,8 @@ STATIC CONST GATE_ROW  mRows[] = {
   // The configured fTPM failed to start: warn and continue, nothing to revoke.
   { CONFIGURED, TA_DIED, .Warned = TRUE, .Detail = "0xFFFF3024" },
   { CONFIGURED, .Failure = { EFI_UNSUPPORTED }, .Warned = TRUE, .Detail = "Unsupported" },
-  { CONFIGURED, .FtpmLocate = EFI_NOT_FOUND, .RevokeLocate = EFI_NOT_FOUND, .Warned = TRUE },
+  { CONFIGURED, .FtpmLocate = EFI_NOT_FOUND, .RevokeLocate = EFI_NOT_FOUND, .Warned = TRUE,
+    .Detail = "published no status (Not Found)" },
   // A usable transport is a detected TPM, whether Tcg2 is missing or reports none.
   { .Tcg2Locate = EFI_NOT_FOUND, .Failure = { EFI_SUCCESS, TEEC_SUCCESS }, REVOKED },
   { .Tcg2Absent = TRUE, .Failure = { EFI_SUCCESS, TEEC_SUCCESS }, REVOKED },
