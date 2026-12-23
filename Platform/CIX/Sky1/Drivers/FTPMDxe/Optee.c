@@ -357,7 +357,7 @@ OpteeInvoke (
   if ((Out != NULL) && ((Result == TEEC_SUCCESS) || (Result == TEEC_ERROR_SHORT_BUFFER))) {
     *OutSize = (UINT32)Arg->Params[1].U.Tmem.Size;
     if (Result == TEEC_SUCCESS) {
-      CopyMem (Out, Buffer + InSize, *OutSize);
+      CopyMem (Out, Buffer + InSize, MIN (*OutSize, Capacity));
     }
   }
 

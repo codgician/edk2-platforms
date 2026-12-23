@@ -94,6 +94,7 @@ Submit (
   UINT32  Result;
   UINT32  Origin;
   UINT32  Code;
+  UINT32  Capacity;
 
   if (mTransport.Failure != NULL) {
     return EFI_DEVICE_ERROR;
@@ -101,14 +102,16 @@ Submit (
 
   mCommands++;
   // The TA refuses a response buffer larger than its own.
-  *OutputSize = MIN (*OutputSize, TA_FTPM_MAX_RESPONSE);
+  Capacity    = MIN (*OutputSize, TA_FTPM_MAX_RESPONSE);
+  *OutputSize = Capacity;
   Result      = OpteeInvoke (mSession, TA_FTPM_SUBMIT_COMMAND, Input, InputSize, Output, OutputSize, &Origin);
-  if (Result == TEEC_ERROR_SHORT_BUFFER) {
+  if ((Result == TEEC_ERROR_SHORT_BUFFER) && (*OutputSize > Capacity)) {
     return EFI_BUFFER_TOO_SMALL;
   }
 
-  if (Result != TEEC_SUCCESS) {
-    mTeeResult = Result;
+  // Only DEVICE_ERROR makes Tcg2Dxe treat a failed measurement as a lost TPM.
+  if ((Result != TEEC_SUCCESS) || (*OutputSize > Capacity) || (*OutputSize < sizeof (TPM2_RESPONSE_HEADER))) {
+    mTeeResult = (Result == TEEC_SUCCESS) ? TEEC_ERROR_BAD_FORMAT : Result;
     mTeeOrigin = Origin;
     Revoke (This, "fTPM transport failed");
     return EFI_DEVICE_ERROR;

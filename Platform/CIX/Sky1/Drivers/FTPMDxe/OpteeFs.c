@@ -118,9 +118,7 @@ OpteeFsRpc (
         return TEEC_ERROR_ITEM_NOT_FOUND;
       }
 
-      if (File->Data != NULL) {
-        FreePool (File->Data);
-      }
+      FreePool (File->Data);  // CREATE allocated it
 
       ZeroMem (File, sizeof (*File));
       return TEEC_SUCCESS;

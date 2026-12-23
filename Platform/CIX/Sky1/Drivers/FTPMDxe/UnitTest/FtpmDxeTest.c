@@ -29,6 +29,7 @@ STATIC UINT8   mPool[16 * EFI_PAGE_SIZE] __attribute__ ((aligned (EFI_PAGE_SIZE)
 STATIC UINT32  mOpenResult;     // TEE result of OpenSession
 STATIC UINT32  mInvokeResult;   // TEE result of SUBMIT
 STATIC UINT32  mResponseCode;   // TPM response code of a successful SUBMIT
+STATIC UINT64  mReplySize = 10; // Response size the TA reports
 STATIC BOOLEAN mForeignForever; // Every standard call returns FOREIGN_INTR.
 STATIC UINTN   mSmcs, mSubmits, mTaRevokes, mCloses, mInstalls, mVariables, mSerialLines;
 STATIC CHAR8   mVariable[256];
@@ -74,7 +75,7 @@ ArmCallSmc (
       Rsp[1]   = 0x01;
       WriteUnaligned32 ((UINT32 *)(Rsp + 2), SwapBytes32 (10));
       WriteUnaligned32 ((UINT32 *)(Rsp + 6), SwapBytes32 (mResponseCode));
-      Arg->Params[1].U.Tmem.Size = 10;
+      Arg->Params[1].U.Tmem.Size = mReplySize;
     }
   }
 }
@@ -283,6 +284,10 @@ main (
     assert (SubmitExtend () == EFI_DEVICE_ERROR && mSmcs == 0);
     mTransport.Revoke (&mTransport, "measurement failed");
     assert (mSmcs == 0 && mVariables == 1 && strstr (mVariable, "fTPM transport failed"));
+  } else if (strcmp (Argv[1], "bad-size") == 0) {
+    mReplySize = 65;                             // beyond the 64-byte buffer, yet "success"
+    assert (SubmitExtend () == EFI_DEVICE_ERROR && mTaRevokes == 1);
+    assert (strstr (mVariable, "tee=0xFFFF0005/4"));
   } else if (strcmp (Argv[1], "tpm-error") == 0) {
     mResponseCode = 0x1D5;                       // TPM_RC_SIZE
     assert (SubmitExtend () == EFI_SUCCESS && mTransport.Failure == NULL);

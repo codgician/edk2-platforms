@@ -14,7 +14,6 @@
 [Sources]
   FTPMDxe.c
   Optee.c
-  Optee.h
   OpteeFs.c
 
 [Packages]
