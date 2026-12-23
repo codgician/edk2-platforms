@@ -50,15 +50,13 @@
   MemoryAllocationLib
   PcdLib
   PrintLib
-  SerialPortLib
   UefiBootManagerLib
   UefiBootServicesTableLib
   UefiLib
   UefiRuntimeServicesTableLib
   PostCodeLib
   Tcg2PhysicalPresenceLib
-  Tpm2DeviceLib
-  TpmPlatformHierarchyLib
+  Tpm2CommandLib
 
 [FeaturePcd]
   gEfiMdePkgTokenSpaceGuid.PcdUgaConsumeSupport
@@ -73,7 +71,7 @@
   gEfiMdePkgTokenSpaceGuid.PcdDefaultTerminalType
   gCixPlatformTokenSpaceGuid.PcdRegisterBootShellSupport
   gCixPlatformTokenSpaceGuid.PcdLinuxBootSelectSupport
-  gCixPlatformTokenSpaceGuid.PcdFTPMSupport                            ## CONSUMES
+  gCixPlatformTokenSpaceGuid.PcdFTPMSupport
 
 [Pcd]
   gEfiMdePkgTokenSpaceGuid.PcdPlatformBootTimeOut
@@ -81,7 +79,6 @@
   gCixPlatformTokenSpaceGuid.PcdAndroidBoot
   gEfiMdeModulePkgTokenSpaceGuid.PcdPlatformRecoverySupport           ## CONSUMES
   gCixPlatformTokenSpaceGuid.PcdRegisterFastBootSupport
-  gEfiSecurityPkgTokenSpaceGuid.PcdTpmInstanceGuid                    ## CONSUMES
 
 [Guids]
   gBootDiscoveryPolicyMgrFormsetGuid
@@ -103,21 +100,17 @@
   gCixLinuxBootSelectGuid
   gCixFastBootAppGuid
   gPlatformSetupVariableGuid
-  gEfiTpmDeviceInstanceNoneGuid                                       ## SOMETIMES_CONSUMES
-  gEfiTpmDeviceInstanceTpm12Guid                                      ## SOMETIMES_CONSUMES
 
 [Protocols]
-  gCixFtpmInitProtocolGuid                                            ## SOMETIMES_CONSUMES
   gEdkiiNonDiscoverableDeviceProtocolGuid
   gEfiBootManagerPolicyProtocolGuid
   gEfiDevicePathProtocolGuid
   gEfiGraphicsOutputProtocolGuid
   gEfiLoadedImageProtocolGuid
-  gEfiSerialIoProtocolGuid
-  gEfiSimpleTextInProtocolGuid
-  gEfiTcg2ProtocolGuid
-  gEdkiiTpm2RevokeProtocolGuid                                        ## SOMETIMES_CONSUMES
   gEfiPciRootBridgeIoProtocolGuid
   gEfiSimpleFileSystemProtocolGuid
   gEsrtManagementProtocolGuid
   gPlatformBootManagerProtocolGuid
+  gEdkiiTpm2TransportProtocolGuid
+  gEfiSerialIoProtocolGuid
+  gEfiTcg2ProtocolGuid

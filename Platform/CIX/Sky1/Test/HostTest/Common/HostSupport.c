@@ -1,6 +1,6 @@
 /** @file
   Host implementations of the EDK2 base services production code links:
-  BaseMemoryLib, MemoryAllocationLib, DebugLib and TimerLib.
+  BaseMemoryLib, MemoryAllocationLib and DebugLib.
 
   Pool allocations follow EDK2 semantics (a zero-size request returns a valid
   pointer) and are counted so tests can check for leaks across a scenario.
@@ -18,7 +18,6 @@
 #include <Library/BaseMemoryLib.h>
 #include <Library/DebugLib.h>
 #include <Library/MemoryAllocationLib.h>
-#include <Library/TimerLib.h>
 
 #include "HostSupport.h"
 
@@ -255,16 +254,3 @@ DebugPrintLevelEnabled (
   (VOID)ErrorLevel;
   return FALSE;
 }
-
-//
-// TimerLib
-//
-UINTN
-EFIAPI
-MicroSecondDelay (
-  IN UINTN  MicroSeconds
-  )
-{
-  return MicroSeconds;
-}
-

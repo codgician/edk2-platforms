@@ -35,24 +35,14 @@
 #include <Guid/NonDiscoverableDevice.h>
 #include <Guid/TtyTerm.h>
 #include <Guid/SerialPortLibVendor.h>
-#include <Guid/TpmInstance.h>
 #include <Library/CixPostCodeLib.h>
 #include <Library/Tcg2PhysicalPresenceLib.h>
-#include <Library/Tpm2DeviceLib.h>
-#include <Library/TpmPlatformHierarchyLib.h>
-#include <Library/PrintLib.h>
-#include <Library/SerialPortLib.h>
-#include <Protocol/FTPMInitProtocol.h>
+#include <Library/Tpm2CommandLib.h>
 #include <Protocol/SerialIo.h>
 #include <Protocol/Tcg2Protocol.h>
-#include <Protocol/Tpm2Revoke.h>
+#include <Protocol/Tpm2Transport.h>
 #include <PlatformSetupVar.h>
 #include "PlatformBm.h"
-
-//
-// How long a failed-TPM warning stays up before boot continues.
-//
-#define PLATFORM_TPM_WARNING_STALL_US  (5 * 1000 * 1000)
 
 #define DP_NODE_LEN(Type)  { (UINT8)sizeof (Type), (UINT8)(sizeof (Type) >> 8) }
 
@@ -822,7 +812,7 @@ RegisterIsoDebianBootOption (
 
 STATIC BOOLEAN  mEndOfDxeSignaled;
 
-/** Signal EndOfDxe once per boot; its handlers assume a single notification. **/
+/** EndOfDxe handlers expect one notification; a PP prompt may signal it early. **/
 STATIC
 VOID
 PlatformSignalEndOfDxe (
@@ -835,165 +825,13 @@ PlatformSignalEndOfDxe (
   }
 }
 
-/** Write ASCII text to the serial port and to every console in the splitter. **/
-STATIC
-VOID
-PlatformTpmOutput (
-  IN CONST CHAR8  *Text,
-  IN UINTN        Length
-  )
-{
-  CHAR16  Console[192];
-  UINTN   Index;
-
-  SerialPortWrite ((UINT8 *)Text, Length);
-  if ((gST != NULL) && (gST->ConOut != NULL)) {
-    for (Index = 0; Index <= Length; Index++) {
-      Console[Index] = (CHAR16)Text[Index];
-    }
-
-    gST->ConOut->OutputString (gST->ConOut, Console);
-  }
-}
-
-/** Emit a RELEASE-visible, non-secret decision before changing boot policy. **/
-STATIC
-VOID
-PlatformTpmStatus (
-  IN CONST CHAR8  *Message,
-  IN EFI_STATUS   Status
-  )
-{
-  CHAR8  Text[192];
-  UINTN  Length;
-
-  Length = AsciiSPrint (Text, sizeof (Text), "TPM BootGate: %a (%r)\r\n", Message, Status);
-  PlatformTpmOutput (Text, Length);
-}
-
-/** One formatted line of the failed-TPM warning. **/
-STATIC
-VOID
-EFIAPI
-PlatformTpmWarning (
-  IN CONST CHAR8  *Format,
-  ...
-  )
-{
-  CHAR8    Text[192];
-  UINTN    Length;
-  VA_LIST  Marker;
-
-  VA_START (Marker, Format);
-  Length = AsciiVSPrint (Text, sizeof (Text), Format, Marker);
-  VA_END (Marker);
-  PlatformTpmOutput (Text, Length);
-}
-
-STATIC
-CONST CHAR8 *
-PlatformTeeOriginName (
-  IN UINT32  Origin
-  )
-{
-  switch (Origin) {
-    case TEEC_ORIGIN_API:
-      return "OP-TEE client";
-    case TEEC_ORIGIN_COMMS:
-      return "OP-TEE transport";
-    case TEEC_ORIGIN_TEE:
-      return "OP-TEE core";
-    case TEEC_ORIGIN_TRUSTED_APP:
-      return "fTPM trusted application";
-    default:
-      return "unknown";
-  }
-}
-
 /**
-  Tell every local console that the configured firmware TPM is not measuring
-  this boot, with the start-up error and the revocation FTPMDxe recorded,
-  then pause so that it can be read. FTPMDxe records in FtpmStatus and OEMF
-  that the user was warned.
-**/
-STATIC
-VOID
-PlatformTpmWarnFailed (
-  VOID
-  )
-{
-  FTPM_INIT_PROTOCOL  *Ftpm;
-  FTPM_START_FAILURE  Failure;
-  EFI_STATUS          Status;
-  EFI_STATUS          ReportStatus;
-  INT32               Attribute;
-  BOOLEAN             Colored;
-  BOOLEAN             Started;
+  Join the built-in serial terminal, GOPs and SoC USB keyboards to the console
+  splitter, so that a PP prompt or the TPM warning reaches a local operator.
 
-  Attribute = 0;
-  Colored   = (gST->ConOut->Mode != NULL);
-  if (Colored) {
-    Attribute = gST->ConOut->Mode->Attribute;
-    gST->ConOut->SetAttribute (gST->ConOut, EFI_TEXT_ATTR (EFI_LIGHTRED, EFI_BLACK));
-  }
-
-  ZeroMem (&Failure, sizeof (Failure));
-  Status = gBS->LocateProtocol (&gCixFtpmInitProtocolGuid, NULL, (VOID **)&Ftpm);
-  ReportStatus = EFI_ERROR (Status) ? Status : Ftpm->ReportStartFailure (Ftpm, &Failure);
-  // A session that started and was revoked later did not fail to start.
-  Started = !EFI_ERROR (ReportStatus) && !EFI_ERROR (Failure.ClientStatus) && (Failure.OpenResult == TEEC_SUCCESS);
-  PlatformTpmWarning (
-    Started ? "\r\n*** WARNING: the firmware TPM failed. ***\r\n" :
-    "\r\n*** WARNING: the firmware TPM failed to start. ***\r\n"
-    );
-  if (EFI_ERROR (Status)) {
-    PlatformTpmWarning ("    The fTPM driver published no status (%r).\r\n", Status);
-  } else if (EFI_ERROR (ReportStatus)) {
-    PlatformTpmWarning ("    The fTPM started, but the TCG2 measurement service is unavailable.\r\n");
-  } else if (EFI_ERROR (Failure.ClientStatus)) {
-    PlatformTpmWarning ("    The OP-TEE client did not start: %r.\r\n", Failure.ClientStatus);
-  } else if (!Started) {
-    PlatformTpmWarning (
-      "    Error 0x%08x from the %a (origin %u) after %u open attempt(s).\r\n",
-      Failure.OpenResult,
-      PlatformTeeOriginName (Failure.OpenOrigin),
-      Failure.OpenOrigin,
-      Failure.OpenAttempts
-      );
-  }
-
-  if (!EFI_ERROR (ReportStatus) && (Failure.RevokeReason != NULL)) {
-    PlatformTpmWarning ("    The TPM is revoked for this boot: %a.\r\n", Failure.RevokeReason);
-  }
-
-  PlatformTpmWarning ("    This boot is NOT measured: PCRs and the TPM event log do not describe it.\r\n");
-  PlatformTpmWarning ("    Continuing without a TPM. Details: FtpmStatus variable, ACPI table OEMF.\r\n\r\n");
-  if (Colored) {
-    gST->ConOut->SetAttribute (gST->ConOut, (UINTN)Attribute);
-  }
-
-  gBS->Stall (PLATFORM_TPM_WARNING_STALL_US);
-}
-
-/**
-  Join every built-in console to the console splitter, so that a pending
-  physical-presence prompt and its confirmation reach any local operator:
-  the SerialDxe terminal, the GOP, and keyboards on the SoC USB controllers.
-
-  The SoC USB host drivers register their controllers only from EndOfDxe
-  notifications, so EndOfDxe is signaled first. It notifies firmware-volume
-  drivers only: no third-party image has run, and deferred images, PCI
-  enumeration and option ROMs still wait until the hierarchy is locked. Boots
-  without a request that needs confirmation keep the stricter order and lock
-  the hierarchy before EndOfDxe. The PCI root bridges are not connected yet,
-  so every GOP present is built in. Do not use ConnectDevicePath: it can
-  dispatch DXE drivers on a stalled connection.
-
-  ConPlatformDxe admits a connected device only if it matches ConIn or
-  ConOut, so the built-in paths are registered first; the variables saved by
-  the previous boot may lack them. Editing the variables from the OS can hide
-  a local console, which leaves the request unconfirmed, but cannot add a
-  console that this function did not connect.
+  The SoC USB host drivers register their controllers from EndOfDxe, so it is
+  signaled first; PCI is not connected yet, so no option ROM runs. ConPlatform
+  admits a device only if ConIn or ConOut names it, hence the registrations.
 **/
 STATIC
 VOID
@@ -1001,12 +839,10 @@ PlatformConnectLocalConsoles (
   VOID
   )
 {
-  EFI_STATUS                Status;
   EFI_DEVICE_PATH_PROTOCOL  *Remaining;
   EFI_HANDLE                Serial;
 
   PlatformSignalEndOfDxe ();
-
   CopyGuid (&mSerialConsole.TermType.Guid, &gEfiTtyTermGuid);
   EfiBootManagerUpdateConsoleVariable (ConIn, (EFI_DEVICE_PATH_PROTOCOL *)&mUsbKeyboard, NULL);
   EfiBootManagerUpdateConsoleVariable (ConIn, (EFI_DEVICE_PATH_PROTOCOL *)&mSerialConsole, NULL);
@@ -1015,103 +851,22 @@ PlatformConnectLocalConsoles (
   FilterAndProcess (&gEfiGraphicsOutputProtocolGuid, NULL, AddOutput);
 
   Remaining = (EFI_DEVICE_PATH_PROTOCOL *)&mSerialConsole;
-  Status    = gBS->LocateDevicePath (&gEfiSerialIoProtocolGuid, &Remaining, &Serial);
-  if (!EFI_ERROR (Status) && (Remaining == &mSerialConsole.TermType.Header)) {
+  if (!EFI_ERROR (gBS->LocateDevicePath (&gEfiSerialIoProtocolGuid, &Remaining, &Serial)) &&
+      (Remaining == &mSerialConsole.TermType.Header))
+  {
     // Recursion also starts ConPlatform and ConSplitter on the terminal child.
-    // ConnectController reports EFI_NOT_FOUND if the terminal already runs.
-    Status = gBS->ConnectController (Serial, NULL, Remaining, TRUE);
+    gBS->ConnectController (Serial, NULL, Remaining, TRUE);
   }
 
-  DEBUG ((DEBUG_INFO, "TPM gate: serial console: %r\n", Status));
-
   FilterAndProcess (&gEfiGraphicsOutputProtocolGuid, NULL, Connect);
-  // UsbBus connects every device, including keyboards behind hubs that
-  // enumerate while the prompt waits.
+  // UsbBus connects every device, including keyboards behind hubs.
   FilterAndProcess (&gEdkiiNonDiscoverableDeviceProtocolGuid, IsUsbHost, Connect);
 }
 
 /**
-  Revoke the TPM for this boot rather than release control with unproven PCR
-  state, then warn on every local console. Stop only if the platform cannot
-  revoke it.
-**/
-STATIC
-VOID
-PlatformTpmRevoke (
-  IN CONST CHAR8  *Reason,
-  IN EFI_STATUS   Status
-  )
-{
-  EDKII_TPM2_REVOKE_PROTOCOL  *Revoke;
-  EFI_STATUS                  RevokeStatus;
-
-  PlatformTpmStatus (Reason, Status);
-  RevokeStatus = gBS->LocateProtocol (&gEdkiiTpm2RevokeProtocolGuid, NULL, (VOID **)&Revoke);
-  if (!EFI_ERROR (RevokeStatus)) {
-    RevokeStatus = Revoke->RevokeForBoot (Reason, Status);
-  }
-
-  if (EFI_ERROR (RevokeStatus)) {
-    PlatformTpmStatus ("TPM revocation failed, boot stopped", RevokeStatus);
-    for (;;) {
-      CpuDeadLoop ();
-    }
-  }
-
-  PlatformTpmStatus ("TPM revoked for this boot, continuing", Status);
-  PlatformConnectLocalConsoles ();
-  PlatformTpmWarnFailed ();
-}
-
-/**
-  Tcg2 is missing or reports no TPM. Without a configured TPM that is an
-  intentional unmeasured boot. The built-in fTPM is configured whenever it is
-  compiled in and the TPM 2.0 instance is not deselected; then this is a
-  failure, reported on every local console before any third-party code runs.
-**/
-STATIC
-VOID
-PlatformTpmUnavailable (
-  VOID
-  )
-{
-  EFI_STATUS  Status;
-
-  // Tcg2Dxe skips measurement for these instances on purpose.
-  if (CompareGuid (PcdGetPtr (PcdTpmInstanceGuid), &gEfiTpmDeviceInstanceNoneGuid) ||
-      CompareGuid (PcdGetPtr (PcdTpmInstanceGuid), &gEfiTpmDeviceInstanceTpm12Guid))
-  {
-    PlatformTpmStatus ("TPM disabled, continuing", EFI_UNSUPPORTED);
-    return;
-  }
-
-  // A discrete TPM may be unfitted: no TPM from the start has no secret to release.
-  if (!FixedPcdGetBool (PcdFTPMSupport)) {
-    PlatformTpmStatus ("TPM absent, continuing", EFI_NOT_FOUND);
-    return;
-  }
-
-  Status = Tpm2RequestUseTpm ();
-  if (!EFI_ERROR (Status)) {
-    // A live transport is a detected TPM that Tcg2 does not measure with.
-    PlatformTpmRevoke ("fTPM live without a Tcg2 TPM", EFI_NOT_STARTED);
-    return;
-  }
-
-  PlatformTpmStatus ("configured fTPM failed, boot not measured", EFI_ERROR (Status) ? Status : EFI_NOT_STARTED);
-
-  PlatformConnectLocalConsoles ();
-  PlatformTpmWarnFailed ();
-}
-
-/**
-  Process physical presence and protect platform authorization before BDS can
-  dispatch deferred images, PCI option ROMs or any load option.
-
-  A detected TPM is never treated as absent: failing to query it revokes it.
-  A configured fTPM that failed is reported, not treated as absent; see
-  PlatformTpmUnavailable. A request that needs confirmation and the failure
-  warning are shown on every built-in console; see PlatformConnectLocalConsoles.
+  Before any code outside the firmware volumes runs: process physical presence
+  and disable the platform hierarchy for this boot. If the TPM is not healthy,
+  revoke it, warn on every local console and continue without it.
 **/
 STATIC
 VOID
@@ -1119,44 +874,47 @@ PlatformTpmBootGate (
   VOID
   )
 {
-  EFI_STATUS                        Status;
+  EDKII_TPM2_TRANSPORT_PROTOCOL     *Tpm;
   EFI_TCG2_PROTOCOL                 *Tcg2;
   EFI_TCG2_BOOT_SERVICE_CAPABILITY  Capability;
+  CONST CHAR8                       *Reason;
+  INT32                             Attribute;
 
-  Status = gBS->LocateProtocol (&gEfiTcg2ProtocolGuid, NULL, (VOID **)&Tcg2);
-  if (Status == EFI_NOT_FOUND) {
-    PlatformTpmUnavailable ();
-    return;
-  }
-
-  if (!EFI_ERROR (Status)) {
-    ZeroMem (&Capability, sizeof (Capability));
-    Capability.Size = sizeof (Capability);
-    Status          = Tcg2->GetCapability (Tcg2, &Capability);
-  }
-
-  if (EFI_ERROR (Status)) {
-    PlatformTpmRevoke ("Tcg2 unavailable", Status);
-    return;
-  }
-
-  if (!Capability.TPMPresentFlag) {
-    PlatformTpmUnavailable ();
-    return;
-  }
-
-  if (Tcg2PhysicalPresenceLibNeedUserConfirm ()) {
-    PlatformConnectLocalConsoles ();
-  }
-
-  Tcg2PhysicalPresenceLibProcessRequest (NULL);
-  Status = ConfigureTpmPlatformHierarchy ();
-  if (EFI_ERROR (Status)) {
-    // A TPM that FTPMDxe stopped serving fails here too.
-    PlatformTpmRevoke ("hierarchy protection failed", Status);
+  Capability.Size           = sizeof (Capability);
+  Capability.TPMPresentFlag = FALSE;
+  if (EFI_ERROR (gBS->LocateProtocol (&gEdkiiTpm2TransportProtocolGuid, NULL, (VOID **)&Tpm))) {
+    Tpm    = NULL;
+    Reason = "the fTPM driver did not start";
+  } else if (Tpm->Failure != NULL) {
+    Reason = Tpm->Failure;
+  } else if (EFI_ERROR (gBS->LocateProtocol (&gEfiTcg2ProtocolGuid, NULL, (VOID **)&Tcg2)) ||
+             EFI_ERROR (Tcg2->GetCapability (Tcg2, &Capability)) || !Capability.TPMPresentFlag)
+  {
+    Reason = "Tcg2 reports no TPM";
   } else {
-    PlatformTpmStatus ("platform hierarchy protected", EFI_SUCCESS);
+    if (Tcg2PhysicalPresenceLibNeedUserConfirm ()) {
+      PlatformConnectLocalConsoles ();
+    }
+
+    Tcg2PhysicalPresenceLibProcessRequest (NULL);
+    if (!EFI_ERROR (Tpm2HierarchyControl (TPM_RH_PLATFORM, NULL, TPM_RH_PLATFORM, NO))) {
+      return;
+    }
+
+    Reason = "the platform hierarchy could not be disabled";
   }
+
+  if (Tpm != NULL) {
+    Tpm->Revoke (Tpm, Reason);
+    Reason = Tpm->Failure;
+  }
+
+  PlatformConnectLocalConsoles ();
+  Attribute = gST->ConOut->Mode->Attribute;
+  gST->ConOut->SetAttribute (gST->ConOut, EFI_TEXT_ATTR (EFI_LIGHTRED, EFI_BLACK));
+  Print (L"\r\nWARNING: TPM disabled for this boot: %a. This boot is not measured.\r\n\r\n", Reason);
+  gST->ConOut->SetAttribute (gST->ConOut, (UINTN)Attribute);
+  gBS->Stall (5 * 1000 * 1000);
 }
 
 //
@@ -1185,14 +943,16 @@ PlatformBootManagerBeforeConsole (
   UINTN                     Index;
   EFI_DEVICE_PATH_PROTOCOL  *ConDevicePath;
 
-  PlatformTpmBootGate ();
+  if (FixedPcdGetBool (PcdFTPMSupport)) {
+    PlatformTpmBootGate ();
+  }
 
   if (PcdGetBool (PcdAndroidBoot) == FALSE) {
     RegisterIsoDebianBootOption (ISO_DEBIAN_BOOT_FILE_NAME);
   }
 
   //
-  // Signal EndOfDxe PI Event, unless a physical-presence prompt already did.
+  // Signal EndOfDxe PI Event
   //
   PlatformSignalEndOfDxe ();
 
@@ -1288,6 +1048,13 @@ PlatformBootManagerBeforeConsole (
            (VOID **)&ConDevicePath
            );
     EfiBootManagerUpdateConsoleVariable (ConIn, ConDevicePath, NULL);
+  }
+
+  //
+  // Process TPM PPI request; this may require keyboard input
+  //
+  if (!FixedPcdGetBool (PcdFTPMSupport)) {
+    Tcg2PhysicalPresenceLibProcessRequest (NULL);
   }
 
   //
