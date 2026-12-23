@@ -78,7 +78,6 @@ OpteeCloseSession (
   IN UINT32  Session
   );
 
-/** OPTEE_RPC_CMD_FS; see OpteeFs.c. */
 UINT32
 OpteeFsRpc (
   IN OUT OPTEE_MSG_ARG  *Arg

@@ -12,6 +12,7 @@
 #include <Library/DxeServicesLib.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/SerialPortLib.h>
+#include <Library/TimerLib.h>
 #include "Optee.h"
 
 #define OPTEE_SMC_RETURN_FROM_RPC            0x32000003
@@ -27,9 +28,8 @@
 #define OPTEE_SMC_RPC_FREE                   2
 #define OPTEE_SMC_RPC_FOREIGN_INTR           4
 #define OPTEE_SMC_RPC_CMD                    5
-#define OPTEE_RPC_MAX_CALLS                  1024
+#define OPTEE_CALL_TIMEOUT_NS                60000000000ULL  // wall clock, not an RPC count: TCG is slow
 #define ABANDONED                            "FTPMDxe: OP-TEE thread abandoned\r\n"
-
 #define OPTEE_MSG_ATTR_VALUE_INPUT  0x1
 #define OPTEE_MSG_ATTR_TMEM_INPUT   0x9
 #define OPTEE_MSG_ATTR_TMEM_OUTPUT  0xA
@@ -214,7 +214,7 @@ Call (
   )
 {
   ARM_SMC_ARGS  Smc;
-  UINTN         Count;
+  UINT64        Deadline;
 
   *Origin = TEEC_ORIGIN_COMMS;
   if (mBroken) {
@@ -225,7 +225,8 @@ Call (
   Smc.Arg0 = OPTEE_SMC_CALL_WITH_ARG;
   Smc.Arg1 = (UINTN)((UINT64)(UINTN)Arg >> 32);
   Smc.Arg2 = (UINT32)(UINTN)Arg;
-  for (Count = 0; Count < OPTEE_RPC_MAX_CALLS; Count++) {
+  Deadline = GetTimeInNanoSecond (GetPerformanceCounter ()) + OPTEE_CALL_TIMEOUT_NS;
+  while (GetTimeInNanoSecond (GetPerformanceCounter ()) < Deadline) {
     ArmCallSmc (&Smc);
     if (((Smc.Arg0 & OPTEE_SMC_RPC_PREFIX) != OPTEE_SMC_RPC_PREFIX) ||
         (Smc.Arg0 == OPTEE_SMC_RETURN_UNKNOWN_FUNCTION))

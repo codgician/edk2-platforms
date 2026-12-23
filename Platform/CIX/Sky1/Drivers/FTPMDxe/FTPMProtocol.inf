@@ -32,6 +32,7 @@
   MemoryAllocationLib
   PrintLib
   SerialPortLib
+  TimerLib
   UefiBootServicesTableLib
   UefiDriverEntryPoint
   UefiLib

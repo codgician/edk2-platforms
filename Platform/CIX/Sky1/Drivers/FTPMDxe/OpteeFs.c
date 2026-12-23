@@ -1,7 +1,6 @@
 /** @file
-  Volatile REE FS, the tee-supplicant service OP-TEE uses at TA load for its
-  TA database and TA version check ("/dirf.db" plus one file per object).
-  The fTPM NV lives in secure NOR, not here. A descriptor is a file index.
+  Volatile REE FS for OP-TEE's TA database and version check (dirf.db plus one
+  file per object); the fTPM NV is in secure NOR. A descriptor is a file index.
 
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/

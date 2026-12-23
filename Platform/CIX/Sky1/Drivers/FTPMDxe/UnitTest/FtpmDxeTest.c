@@ -30,7 +30,8 @@ STATIC UINT32  mOpenResult;     // TEE result of OpenSession
 STATIC UINT32  mInvokeResult;   // TEE result of SUBMIT
 STATIC UINT32  mResponseCode;   // TPM response code of a successful SUBMIT
 STATIC UINT64  mReplySize = 10; // Response size the TA reports
-STATIC BOOLEAN mForeignForever; // Every standard call returns FOREIGN_INTR.
+STATIC UINTN   mForeign;        // FOREIGN_INTR RPCs before the next call proceeds
+STATIC UINT64  mClock;          // ns; each FOREIGN_INTR takes a 10 ms timer tick
 STATIC UINTN   mSmcs, mSubmits, mTaRevokes, mCloses, mInstalls, mVariables, mSerialLines;
 STATIC CHAR8   mVariable[256];
 
@@ -52,10 +53,12 @@ ArmCallSmc (
     Args->Arg1 = (UINTN)mPool;
     Args->Arg2 = sizeof (mPool);
     Args->Arg3 = 1;
-  } else if (mForeignForever) {
+  } else if (mForeign != 0) {
+    mForeign--;
+    mClock    += 10000000;
     Args->Arg0 = 0xFFFF0004;
   } else {
-    assert (Args->Arg0 == 0x32000004);
+    assert (Args->Arg0 == 0x32000004 || Args->Arg0 == 0x32000003);  // call, or resume (a1/a2 kept)
     Args->Arg0     = 0;
     Arg->Ret       = TEEC_SUCCESS;
     Arg->RetOrigin = TEEC_ORIGIN_TRUSTED_APP;
@@ -114,6 +117,24 @@ SerialPortWrite (
 {
   mSerialLines++;
   return NumberOfBytes;
+}
+
+UINT64
+EFIAPI
+GetPerformanceCounter (
+  VOID
+  )
+{
+  return mClock;
+}
+
+UINT64
+EFIAPI
+GetTimeInNanoSecond (
+  IN UINT64  Ticks
+  )
+{
+  return Ticks;
 }
 
 STATIC
@@ -301,11 +322,13 @@ main (
     mTransport.Revoke (&mTransport, "measurement failed");
     assert (mTaRevokes == 1 && mSerialLines == 1 && mVariables == 0);
   } else if (strcmp (Argv[1], "abandoned") == 0) {
-    mForeignForever = TRUE;
-    mSmcs           = 0;
-    assert (SubmitExtend () == EFI_DEVICE_ERROR && mSmcs == OPTEE_RPC_MAX_CALLS);
+    mForeign = 5000;                             // 50 s of interrupts: still answered
+    assert (SubmitExtend () == EFI_SUCCESS && mTransport.Failure == NULL);
+    mForeign = MAX_UINTN;
+    mSmcs    = 0;
+    assert (SubmitExtend () == EFI_DEVICE_ERROR && mSmcs == 6000);   // abandoned after 60 s
     assert (mTransport.Failure != NULL && strstr (mVariable, "tee=0xFFFF000E/2"));
-    assert (mSmcs == OPTEE_RPC_MAX_CALLS);       // neither the TA revoke nor the close reach OP-TEE
+    assert (mSmcs == 6000);     // neither the TA revoke nor the close reach OP-TEE
   } else {
     return 2;
   }
