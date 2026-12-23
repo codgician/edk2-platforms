@@ -35,14 +35,12 @@
 #include <Guid/NonDiscoverableDevice.h>
 #include <Guid/TtyTerm.h>
 #include <Guid/SerialPortLibVendor.h>
-#include <Guid/Tcg2PhysicalPresenceData.h>
 #include <Library/CixPostCodeLib.h>
 #include <Library/Tcg2PhysicalPresenceLib.h>
 #include <Library/Tpm2CommandLib.h>
 #include <Protocol/SerialIo.h>
 #include <Protocol/Tcg2Protocol.h>
 #include <Protocol/Tpm2Transport.h>
-#include <Protocol/VariableLock.h>
 #include <PlatformSetupVar.h>
 #include "PlatformBm.h"
 
@@ -879,7 +877,6 @@ PlatformTpmBootGate (
   EDKII_TPM2_TRANSPORT_PROTOCOL     *Tpm;
   EFI_TCG2_PROTOCOL                 *Tcg2;
   EFI_TCG2_BOOT_SERVICE_CAPABILITY  Capability;
-  EDKII_VARIABLE_LOCK_PROTOCOL      *Lock;
   CONST CHAR8                       *Reason;
   INT32                             Attribute;
 
@@ -896,11 +893,6 @@ PlatformTpmBootGate (
     Reason = "Tcg2 reports no TPM";
   } else {
     if (Tcg2PhysicalPresenceLibNeedUserConfirm ()) {
-      // The OS can write the PP flags; ProcessRequest locks them too late, after EndOfDxe.
-      if (!EFI_ERROR (gBS->LocateProtocol (&gEdkiiVariableLockProtocolGuid, NULL, (VOID **)&Lock))) {
-        Lock->RequestToLock (Lock, TCG2_PHYSICAL_PRESENCE_FLAGS_VARIABLE, &gEfiTcg2PhysicalPresenceGuid);
-      }
-
       PlatformConnectLocalConsoles ();
     }
 

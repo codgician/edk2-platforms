@@ -100,7 +100,6 @@
   gCixLinuxBootSelectGuid
   gCixFastBootAppGuid
   gPlatformSetupVariableGuid
-  gEfiTcg2PhysicalPresenceGuid
 
 [Protocols]
   gEdkiiNonDiscoverableDeviceProtocolGuid
@@ -113,6 +112,5 @@
   gEsrtManagementProtocolGuid
   gPlatformBootManagerProtocolGuid
   gEdkiiTpm2TransportProtocolGuid
-  gEdkiiVariableLockProtocolGuid
   gEfiSerialIoProtocolGuid
   gEfiTcg2ProtocolGuid

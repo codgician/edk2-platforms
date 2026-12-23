@@ -23,7 +23,6 @@ GUID (gEdkiiNonDiscoverableUhciDeviceGuid, 6); GUID (gEdkiiNonDiscoverableEhciDe
 GUID (gEdkiiNonDiscoverableXhciDeviceGuid, 8); GUID (gEfiTtyTermGuid, 9); GUID (gEfiSimpleTextInProtocolGuid, 10);
 GUID (gEfiDevicePathProtocolGuid, 11); GUID (gPlatformBootManagerProtocolGuid, 12); GUID (gEfiTcg2ProtocolGuid, 13);
 GUID (gEfiSerialIoProtocolGuid, 14); GUID (gEdkiiTpm2TransportProtocolGuid, 15);
-GUID (gEdkiiVariableLockProtocolGuid, 16); GUID (gEfiTcg2PhysicalPresenceGuid, 17);
 
 typedef struct {
   BOOLEAN        NoTransport;
@@ -37,7 +36,7 @@ typedef struct {
 STATIC struct {
   CONST GATE_ROW                    *Row;
   jmp_buf                           Stop;
-  UINTN                             Step, EndOfDxe, Lock, Vars, Serial, Pp, Hierarchy, Revoke, Dispatch, Stall;
+  UINTN                             Step, EndOfDxe, Vars, Serial, Pp, Hierarchy, Revoke, Dispatch, Stall;
   CHAR8                             Warning[256];
   EDKII_TPM2_TRANSPORT_PROTOCOL     Tpm;
   EFI_SIMPLE_TEXT_OUTPUT_MODE       Mode;
@@ -62,17 +61,6 @@ Revoke (EDKII_TPM2_TRANSPORT_PROTOCOL *This, CONST CHAR8 *Reason)
   At (&m.Revoke);
   This->Failure = (This->Failure == NULL) ? Reason : This->Failure;
 }
-
-STATIC EFI_STATUS EFIAPI
-RequestToLock (CONST EDKII_VARIABLE_LOCK_PROTOCOL *This, CHAR16 *Name, EFI_GUID *Guid)
-{
-  assert_ptr_equal (Guid, &gEfiTcg2PhysicalPresenceGuid);
-  assert_int_equal (StrCmp (Name, TCG2_PHYSICAL_PRESENCE_FLAGS_VARIABLE), 0);
-  At (&m.Lock);
-  return EFI_SUCCESS;
-}
-
-STATIC EDKII_VARIABLE_LOCK_PROTOCOL  mLock = { RequestToLock };
 
 VOID EFIAPI
 Tcg2PhysicalPresenceLibProcessRequest (TPM2B_AUTH *Auth)
@@ -109,7 +97,7 @@ LocateProtocol (EFI_GUID *Guid, VOID *Registration, VOID **Interface)
     return m.Row->NoTransport ? EFI_NOT_FOUND : EFI_SUCCESS;
   }
 
-  *Interface = (Guid == &gEfiTcg2ProtocolGuid) ? (VOID *)&mTcg2 : (Guid == &gEdkiiVariableLockProtocolGuid) ? (VOID *)&mLock : NULL;
+  *Interface = (Guid == &gEfiTcg2ProtocolGuid) ? (VOID *)&mTcg2 : NULL;
   return (*Interface == NULL) ? EFI_NOT_FOUND : EFI_SUCCESS;
 }
 
@@ -202,9 +190,8 @@ Gate (void **State)
   // PP and the hierarchy run only on a usable TPM; without a prompt, before EndOfDxe.
   assert_int_equal (m.Pp != 0, !(Row->NoTransport || Row->Failure || Row->Tcg2Absent));
   assert_true (m.Hierarchy == 0 || (m.Pp < m.Hierarchy && (Row->Confirm || m.Hierarchy < m.EndOfDxe)));
-  // A prompt: the flags locked before EndOfDxe, the serial console joined before PP.
-  assert_int_equal (m.Lock != 0, Row->Confirm);
-  assert_true (!Row->Confirm || (m.Lock < m.EndOfDxe && m.Serial < m.Pp));
+  // A prompt: the serial console joined before PP.
+  assert_true (!Row->Confirm || (m.Serial != 0 && m.Serial < m.Pp));
   // One red warning naming FTPMDxe's recorded failure, the attribute restored, a pause.
   assert_int_equal (m.Warning[0] != 0, Row->Warned);
   assert_int_equal (m.Stall, Row->Warned ? 5000000 : 0);
