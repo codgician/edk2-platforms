@@ -1,6 +1,5 @@
 ## @file
-#  TPM2 transport to the fTPM trusted application through
-#  FTPM_INIT_PROTOCOL, produced by FTPMDxe.
+#  Tpm2DeviceLib over EDKII_TPM2_TRANSPORT_PROTOCOL, produced by FTPMDxe.
 #
 #  SPDX-License-Identifier: BSD-2-Clause-Patent
 ##
@@ -26,7 +25,7 @@
   UefiBootServicesTableLib
 
 [Protocols]
-  gCixFtpmInitProtocolGuid    ## CONSUMES
+  gEdkiiTpm2TransportProtocolGuid    ## CONSUMES
 
 [Depex]
-  gCixFtpmInitProtocolGuid
+  gEdkiiTpm2TransportProtocolGuid

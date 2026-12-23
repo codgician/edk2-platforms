@@ -17,22 +17,6 @@
 #ifndef __OPTEE_CLIENT_API_LIB_H__
 #define __OPTEE_CLIENT_API_LIB_H__
 
-#include <Uefi.h>
-#include <Library/tee_client_api.h>
-
-/**
-  Close a session, retaining its state unless OP-TEE confirms the close.
-
-  @param[in,out] Session  Open session to close.
-  @retval TEEC_SUCCESS  OP-TEE confirmed closure and Session was cleared.
-  @retval TEEC_ERROR_BAD_PARAMETERS  Session is not usable.
-  @return OP-TEE's close result or the transport/allocation error.
-**/
-TEEC_Result
-OpteeClientCloseSession (
-  IN TEEC_Session  *Session
-  );
-
 EFI_STATUS
 OpteeClientApiInitialize (
   IN EFI_HANDLE  ImageHandle

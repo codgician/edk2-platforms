@@ -50,56 +50,10 @@ BOOLEAN
   IN FTPM_INIT_PROTOCOL *this
   );
 
-/**
-  Send a TPM command to the fTPM TA. FTPMDxe owns the only OP-TEE client in
-  firmware. Success returns a complete, framed response; errors publish no
-  response bytes.
-**/
-typedef
-EFI_STATUS
-(EFIAPI* FTPM_SUBMIT_COMMAND) (
-  IN FTPM_INIT_PROTOCOL *this,
-  IN UINT32             InputSize,
-  IN UINT8              *Input,
-  IN OUT UINT32         *OutputSize,
-  OUT UINT8             *Output
-  );
-
-/**
-  Why the firmware TPM did not start or was revoked for this boot; see
-  FTPM_REPORT_START_FAILURE.
-**/
-typedef struct {
-  EFI_STATUS    ClientStatus;   ///< OP-TEE client initialization.
-  UINT32        OpenResult;     ///< TEEC result of the last OpenSession attempt, or, if
-                                ///< the session opened but failed FTPMDxe's self-test
-                                ///< query, the query's TEEC result or else its TPM code.
-  UINT32        OpenOrigin;     ///< TEEC origin of OpenResult.
-  UINT32        OpenAttempts;   ///< OpenSession calls; 0 if the client failed.
-  CONST CHAR8   *RevokeReason;  ///< Why the TPM was revoked for this boot, or NULL.
-} FTPM_START_FAILURE;
-
-/**
-  Describe why the firmware TPM failed to start or was revoked. A
-  successful call also records, in FtpmStatus and OEMF, that the boot
-  manager warned the user.
-
-  @retval EFI_SUCCESS    The TPM failed to start or was revoked; Failure is filled.
-  @retval EFI_NOT_FOUND  The TPM session started and is not revoked; Failure is unchanged.
-**/
-typedef
-EFI_STATUS
-(EFIAPI* FTPM_REPORT_START_FAILURE) (
-  IN  FTPM_INIT_PROTOCOL  *this,
-  OUT FTPM_START_FAILURE  *Failure
-  );
-
 struct _FTPM_INIT_PROTOCOL {
-    GET_FTPM_SESSION          GetFTPMSession;
-    FTPM_OPEN_SESSION         FTPMOpenSession;
-    FTPM_GET_STATUS           GetFTPMStatus;
-    FTPM_SUBMIT_COMMAND       SubmitCommand;
-    FTPM_REPORT_START_FAILURE ReportStartFailure;
+    GET_FTPM_SESSION    GetFTPMSession;
+    FTPM_OPEN_SESSION   FTPMOpenSession;
+    FTPM_GET_STATUS     GetFTPMStatus;
 };
 
 extern EFI_GUID  gCixFtpmInitProtocolGuid;

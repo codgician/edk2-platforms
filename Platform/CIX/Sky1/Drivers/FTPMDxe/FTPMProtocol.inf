@@ -1,7 +1,5 @@
 ## @file
-#  Loads CIX's fTPM trusted application into OP-TEE and produces
-#  FTPM_INIT_PROTOCOL for FTpmDeviceLib and EDKII_TPM2_REVOKE_PROTOCOL.
-#
+#  The fTPM TA under OP-TEE, behind EDKII_TPM2_TRANSPORT_PROTOCOL.
 #  SPDX-License-Identifier: BSD-2-Clause-Patent
 ##
 
@@ -15,18 +13,24 @@
 
 [Sources]
   FTPMDxe.c
-  ../../Library/OpteeClientApiLib/OpteeClientDiagnostics.h
+  Optee.c
+  Optee.h
+  OpteeFs.c
 
 [Packages]
+  ArmPkg/ArmPkg.dec
   MdeModulePkg/MdeModulePkg.dec
   MdePkg/MdePkg.dec
   Platform/CIX/Sky1/Sky1.dec
   SecurityPkg/SecurityPkg.dec
 
 [LibraryClasses]
+  ArmMmuLib
+  ArmSmcLib
   BaseLib
   BaseMemoryLib
-  OpteeClientApiLib
+  DxeServicesLib
+  MemoryAllocationLib
   PrintLib
   SerialPortLib
   UefiBootServicesTableLib
@@ -36,16 +40,12 @@
 
 [Guids]
   gEfiEventBeforeExitBootServicesGuid  ## CONSUMES ## Event
-  gEfiEventExitBootServicesGuid    ## CONSUMES ## Event
-  gOpteeFtpmTaGuid                 ## CONSUMES
-  gEdkiiTpm2RevokedEventGroupGuid  ## SOMETIMES_PRODUCES ## Event
+  gEfiEventExitBootServicesGuid        ## CONSUMES ## Event
+  gOpteeFtpmTaGuid                     ## CONSUMES
 
 [Protocols]
-  gCixFtpmInitProtocolGuid         ## PRODUCES
-  gEdkiiTpm2RevokeProtocolGuid     ## PRODUCES
-  gEfiAcpiTableProtocolGuid        ## SOMETIMES_CONSUMES
-  gEfiAcpiSdtProtocolGuid          ## SOMETIMES_CONSUMES
+  gCixFtpmInitProtocolGuid             ## SOMETIMES_PRODUCES ## Variable:L"FtpmStatus"
+  gEdkiiTpm2TransportProtocolGuid      ## PRODUCES
 
 [Depex]
-  # Diagnostics use the variable service only before ExitBootServices.
   gEfiVariableArchProtocolGuid AND gEfiVariableWriteArchProtocolGuid

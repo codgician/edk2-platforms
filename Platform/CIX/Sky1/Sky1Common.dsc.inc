@@ -282,7 +282,6 @@
   TpmMeasurementLib|SecurityPkg/Library/DxeTpmMeasurementLib/DxeTpmMeasurementLib.inf
   TcgEventLogRecordLib|SecurityPkg/Library/TcgEventLogRecordLib/TcgEventLogRecordLib.inf
   TpmPlatformHierarchyLib|SecurityPkg/Library/PeiDxeTpmPlatformHierarchyLib/PeiDxeTpmPlatformHierarchyLib.inf
-  OpteeClientApiLib|Platform/CIX/Sky1/Library/OpteeClientApiLib/OpteeClientApiLib.inf
 !if $(FTPM_SUPPORT) == TRUE
   Tpm2DeviceLib|Platform/CIX/Sky1/Library/FTpmDeviceLib/FTpmDeviceLib.inf
 !else
@@ -1122,8 +1121,5 @@ ShellPkg/DynamicCommand/HttpDynamicCommand/HttpDynamicCommand.inf {
       gEfiMdeModulePkgTokenSpaceGuid.PcdSerialRegisterBase|0x040D0000
   }
   # PCR0 measurement of the extracted firmware volumes; see the driver.
-  Platform/CIX/Sky1/Drivers/FirmwareMeasureDxe/FirmwareMeasureDxe.inf {
-    <PcdsFixedAtBuild>
-      gEfiMdeModulePkgTokenSpaceGuid.PcdSerialRegisterBase|0x040D0000
-  }
+  Platform/CIX/Sky1/Drivers/FirmwareMeasureDxe/FirmwareMeasureDxe.inf
 !endif

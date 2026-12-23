@@ -25,4 +25,4 @@
   UefiBootServicesTableLib
 
 [Protocols]
-  gCixFtpmInitProtocolGuid    ## CONSUMES
+  gEdkiiTpm2TransportProtocolGuid    ## CONSUMES
