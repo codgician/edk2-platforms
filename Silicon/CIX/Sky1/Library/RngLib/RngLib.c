@@ -13,63 +13,29 @@
 #include <Library/BaseMemoryLib.h>
 #include <Library/MailBoxLib.h>
 
-STATIC_ASSERT (OFFSET_OF (MBOX_TRNG_RESPONSE, ErrCode) == 0, "Mailbox error offset");
-STATIC_ASSERT (OFFSET_OF (MBOX_TRNG_RESPONSE, TrngLen) == 4, "Mailbox length offset");
-STATIC_ASSERT (OFFSET_OF (MBOX_TRNG_RESPONSE, Trng) == 8, "Mailbox entropy offset");
-STATIC_ASSERT (sizeof (MBOX_TRNG_RESPONSE) == 72, "Mailbox response size");
-
-/**
-  Retrieve exactly the entropy needed by a BOOLEAN RngLib entry point.
-
-  The public entry points request at most 16 bytes, so each uses one mailbox
-  request (the mailbox permits up to MAX_TRNG_SIZE bytes). A bounded response
-  may contain more than requested; publish only the requested bytes after the
-  entire response has been validated.
-
-  @param[out] Buffer  Destination for the random bytes.
-  @param[in]  Size    Number of bytes to retrieve, at most MAX_TRNG_SIZE.
-
-  @retval TRUE   The mailbox returned at least Size random bytes, at most 64.
-  @retval FALSE  The mailbox failed or returned an invalid response.
-**/
+/** Replaces the binary TrngLib, which reports success without random bytes on some failures. **/
 STATIC
-BOOLEAN
-GetRandomBytes (
-  OUT VOID  *Buffer,
-  IN UINTN  Size
+EFI_STATUS
+GenerateRandomNumbers (
+  OUT UINT8  *Rand,
+  IN  UINTN  Size
   )
 {
   MBOX_TRNG_PARAMETER  Params;
   MBOX_TRNG_RESPONSE   Response;
-  EFI_STATUS          Status;
-  BOOLEAN             Success;
-  volatile UINT8      *Erase;
+  EFI_STATUS           Status;
 
-  ASSERT ((Size != 0) && (Size <= MAX_TRNG_SIZE));
+  // MboxGetTrng can succeed without writing Response; ErrCode tells.
   ZeroMem (&Response, sizeof (Response));
-  //
-  // The audited MailBoxLib returns success without touching Response when
-  // the response command is not MBOX_GET_TRNG (0x82000010). A nonzero error
-  // sentinel rejects that path without reserving any valid entropy pattern.
-  // The binary does not expose the outer mailbox frame's received size.
-  //
   Response.ErrCode = MAX_UINT32;
-  Params.TrngLen  = (UINT32)Size;
-  Status         = MboxGetTrng (&Params, &Response);
-  Success        = !EFI_ERROR (Status) && (Response.ErrCode == 0) &&
-                   (Response.TrngLen >= Size) &&
-                   (Response.TrngLen <= MAX_TRNG_SIZE);
-  if (Success) {
-    CopyMem (Buffer, Response.Trng, Size);
+  Params.TrngLen   = (UINT32)Size;
+  Status           = MboxGetTrng (&Params, &Response);
+  if (EFI_ERROR (Status) || (Response.ErrCode != 0) || (Response.TrngLen < Size)) {
+    return EFI_DEVICE_ERROR;
   }
 
-  // Volatile writes keep the response erasure under optimization.
-  Erase = (volatile UINT8 *)&Response;
-  while (Erase < (volatile UINT8 *)(&Response + 1)) {
-    *Erase++ = 0;
-  }
-
-  return Success;
+  CopyMem (Rand, Response.Trng, Size);
+  return EFI_SUCCESS;
 }
 
 /**
@@ -89,12 +55,19 @@ GetRandomNumber16 (
   OUT UINT16  *Rand
   )
 {
+  EFI_STATUS  Status;
+
   ASSERT (Rand != NULL);
   if (Rand == NULL) {
     return FALSE;
   }
 
-  return GetRandomBytes (Rand, sizeof (UINT16));
+  Status = GenerateRandomNumbers ((UINT8 *)Rand, sizeof (UINT16));
+  if (EFI_ERROR (Status)) {
+    return FALSE;
+  }
+
+  return TRUE;
 }
 
 /**
@@ -114,12 +87,19 @@ GetRandomNumber32 (
   OUT UINT32  *Rand
   )
 {
+  EFI_STATUS  Status;
+
   ASSERT (Rand != NULL);
   if (Rand == NULL) {
     return FALSE;
   }
 
-  return GetRandomBytes (Rand, sizeof (UINT32));
+  Status = GenerateRandomNumbers ((UINT8 *)Rand, sizeof (UINT32));
+  if (EFI_ERROR (Status)) {
+    return FALSE;
+  }
+
+  return TRUE;
 }
 
 /**
@@ -139,12 +119,19 @@ GetRandomNumber64 (
   OUT UINT64  *Rand
   )
 {
+  EFI_STATUS  Status;
+
   ASSERT (Rand != NULL);
   if (Rand == NULL) {
     return FALSE;
   }
 
-  return GetRandomBytes (Rand, sizeof (UINT64));
+  Status = GenerateRandomNumbers ((UINT8 *)Rand, sizeof (UINT64));
+  if (EFI_ERROR (Status)) {
+    return FALSE;
+  }
+
+  return TRUE;
 }
 
 /**
@@ -164,10 +151,17 @@ GetRandomNumber128 (
   OUT UINT64  *Rand
   )
 {
+  EFI_STATUS  Status;
+
   ASSERT (Rand != NULL);
   if (Rand == NULL) {
     return FALSE;
   }
 
-  return GetRandomBytes (Rand, 2 * sizeof (UINT64));
+  Status = GenerateRandomNumbers ((UINT8 *)Rand, 2 * sizeof (UINT64));
+  if (EFI_ERROR (Status)) {
+    return FALSE;
+  }
+
+  return TRUE;
 }

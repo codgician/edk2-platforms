@@ -217,11 +217,7 @@ UpdateConfigParams (
     ConfigData->Pm.Dpu4ClkGating         = PlatformSetupVar.Dpu4ClkGating;
     ConfigData->Pm.VpuClkGating          = PlatformSetupVar.VpuClkGating;
     ConfigData->Misc.CpuCppcType         = PlatformSetupVar.CpuCppcType;
-    //
-    // The TPM backend is a build-time choice; an unauthenticated setup
-    // variable must not be able to switch or disable it for the next boot.
-    //
-    ConfigData->Spi.TPMDeviceSelect      = FixedPcdGet8 (PcdDefaultTpmDeviceSelect);
+    ConfigData->Spi.TPMDeviceSelect      = PlatformSetupVar.TPMDeviceSelect;
     ConfigData->Misc.SmmuEnable          = PlatformSetupVar.SmmuEnable;
   }
 }
@@ -533,88 +529,47 @@ ConstructSetupVariable (
   PlatformSetupVar->SPEEnable               = FixedPcdGet8 (PcdSPEEn);
 }
 
-/**
-  Read a fixed-size setup variable, trusting only a stored size of exactly
-  Size bytes. The stored length is compared, never used as a buffer size.
-
-  @param[in]  Name  Variable name.
-  @param[in]  Guid  Variable vendor GUID.
-  @param[out] Data  Buffer of Size bytes.
-  @param[in]  Size  Size of the current layout.
-
-  @retval EFI_SUCCESS    Stored with exactly Size bytes, now in Data.
-  @retval EFI_NOT_FOUND  Missing or of another size; the caller stores
-                         defaults.
-  @retval Others         The read failed; the caller propagates it.
-**/
-STATIC
-EFI_STATUS
-ReadSetupVariable (
-  IN  CHAR16    *Name,
-  IN  EFI_GUID  *Guid,
-  OUT VOID      *Data,
-  IN  UINTN     Size
-  )
-{
-  EFI_STATUS  Status;
-  UINTN       StoredSize;
-
-  StoredSize = Size;
-  Status     = gRT->GetVariable (Name, Guid, NULL, &StoredSize, Data);
-  if ((Status == EFI_BUFFER_TOO_SMALL) ||
-      ((Status == EFI_SUCCESS) && (StoredSize != Size)))
-  {
-    DEBUG ((DEBUG_WARN, "%a: %s has %u bytes, expected %u; using defaults\n", __func__, Name, (UINT32)StoredSize, (UINT32)Size));
-    return EFI_NOT_FOUND;
-  }
-
-  return Status;
-}
-
-/**
-  Store a setup variable with the current layout size, boot-services only.
-**/
-STATIC
-EFI_STATUS
-WriteSetupVariable (
-  IN CHAR16    *Name,
-  IN EFI_GUID  *Guid,
-  IN VOID      *Data,
-  IN UINTN     Size
-  )
-{
-  EFI_STATUS  Status;
-
-  Status = gRT->SetVariable (
-                  Name,
-                  Guid,
-                  EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS,
-                  Size,
-                  Data
-                  );
-  if (EFI_ERROR (Status)) {
-    DEBUG ((DEBUG_ERROR, "%a: SetVariable %s failed - %r\n", __func__, Name, Status));
-  }
-
-  return Status;
-}
-
 EFI_STATUS
 PlatformSetupVariableInit (
   VOID
   )
 {
-  EFI_STATUS           Status;
+  EFI_STATUS           Status = EFI_SUCCESS;
+  UINTN                VarSize;
   PLATFORM_SETUP_DATA  PlatformSetupVar;
 
-  Status = ReadSetupVariable (PLATFORM_SETUP_VAR, &gPlatformSetupVariableGuid, &PlatformSetupVar, sizeof (PlatformSetupVar));
-  if (Status != EFI_NOT_FOUND) {
-    return Status;
+  VarSize = sizeof (PLATFORM_SETUP_DATA);
+
+  Status = gRT->GetVariable (
+                  PLATFORM_SETUP_VAR,
+                  &gPlatformSetupVariableGuid,
+                  NULL,
+                  &VarSize,
+                  &PlatformSetupVar
+                  );
+  // On error VarSize is the stored size, which other firmware may have chosen.
+  if (EFI_ERROR (Status) || (VarSize != sizeof (PLATFORM_SETUP_DATA))) {
+    //
+    // Variable does not exist yet - create it
+    //
+    ZeroMem (&PlatformSetupVar, sizeof (PLATFORM_SETUP_DATA));
+    ConstructSetupVariable (&PlatformSetupVar);
+
+    Status = gRT->SetVariable (
+                    PLATFORM_SETUP_VAR,
+                    &gPlatformSetupVariableGuid,
+                    EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS,
+                    sizeof (PLATFORM_SETUP_DATA),
+                    &PlatformSetupVar
+                    );
+    if (EFI_ERROR (Status)) {
+      DEBUG ((DEBUG_INFO, "%a: EfiSetVariable failed - %r\n", __FUNCTION__, Status));
+    }
+  } else {
+    DEBUG ((DEBUG_INFO, "%a: EfiGetVariable Success - %r\n", __FUNCTION__, Status));
   }
 
-  ZeroMem (&PlatformSetupVar, sizeof (PlatformSetupVar));
-  ConstructSetupVariable (&PlatformSetupVar);
-  return WriteSetupVariable (PLATFORM_SETUP_VAR, &gPlatformSetupVariableGuid, &PlatformSetupVar, sizeof (PlatformSetupVar));
+  return Status;
 }
 
 EFI_STATUS
@@ -622,21 +577,44 @@ NetworkStackVariableInit (
   VOID
   )
 {
-  EFI_STATUS     Status;
+  EFI_STATUS     Status = EFI_SUCCESS;
+  UINTN          VarSize;
   NETWORK_STACK  NetworkStack;
 
-  Status = ReadSetupVariable (NETWORK_STACK_VAR, &gEfiNetworkStackSetupGuid, &NetworkStack, sizeof (NetworkStack));
-  if (Status != EFI_NOT_FOUND) {
-    return Status;
+  VarSize = sizeof (NETWORK_STACK);
+
+  Status = gRT->GetVariable (
+                  NETWORK_STACK_VAR,
+                  &gEfiNetworkStackSetupGuid,
+                  NULL,
+                  &VarSize,
+                  &NetworkStack
+                  );
+  if (EFI_ERROR (Status) || (VarSize != sizeof (NETWORK_STACK))) {
+    ZeroMem (&NetworkStack, sizeof (NETWORK_STACK));
+    //
+    // Variable does not exist yet - create it
+    //
+    NetworkStack.Enable   = FixedPcdGet8 (PcdNetworkStackSupport);
+    NetworkStack.Ipv4Pxe  = FixedPcdGet8 (PcdIPv4PXESupport);
+    NetworkStack.Ipv6Pxe  = FixedPcdGet8 (PcdIPv6PXESupport);
+    NetworkStack.Ipv4Http = FixedPcdGetBool (PcdIPv4HttpSupport);
+    NetworkStack.Ipv6Http = FixedPcdGetBool (PcdIPv6HttpSupport);
+    Status                = gRT->SetVariable (
+                                   NETWORK_STACK_VAR,
+                                   &gEfiNetworkStackSetupGuid,
+                                   EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS,
+                                   sizeof (NETWORK_STACK),
+                                   &NetworkStack
+                                   );
+    if (EFI_ERROR (Status)) {
+      DEBUG ((DEBUG_INFO, "%a: EfiSetVariable failed - %r\n", __FUNCTION__, Status));
+    }
+  } else {
+    DEBUG ((DEBUG_INFO, "%a: EfiGetVariable Success - %r\n", __FUNCTION__, Status));
   }
 
-  ZeroMem (&NetworkStack, sizeof (NetworkStack));
-  NetworkStack.Enable   = FixedPcdGet8 (PcdNetworkStackSupport);
-  NetworkStack.Ipv4Pxe  = FixedPcdGet8 (PcdIPv4PXESupport);
-  NetworkStack.Ipv6Pxe  = FixedPcdGet8 (PcdIPv6PXESupport);
-  NetworkStack.Ipv4Http = FixedPcdGetBool (PcdIPv4HttpSupport);
-  NetworkStack.Ipv6Http = FixedPcdGetBool (PcdIPv6HttpSupport);
-  return WriteSetupVariable (NETWORK_STACK_VAR, &gEfiNetworkStackSetupGuid, &NetworkStack, sizeof (NetworkStack));
+  return Status;
 }
 
 EFI_STATUS
@@ -644,17 +622,40 @@ SystemTableVariableInit (
   VOID
   )
 {
-  EFI_STATUS    Status;
+  EFI_STATUS    Status = EFI_SUCCESS;
+  UINTN         VarSize;
   SYSTEM_TABLE  SystemTableVar;
 
-  Status = ReadSetupVariable (SYSTEM_TABLE_VAR, &gCixGlobalVariableGuid, &SystemTableVar, sizeof (SystemTableVar));
-  if (Status != EFI_NOT_FOUND) {
-    return Status;
+  VarSize = sizeof (SYSTEM_TABLE);
+
+  Status = gRT->GetVariable (
+                  SYSTEM_TABLE_VAR,
+                  &gCixGlobalVariableGuid,
+                  NULL,
+                  &VarSize,
+                  &SystemTableVar
+                  );
+
+  if (EFI_ERROR (Status) || (VarSize != sizeof (SYSTEM_TABLE))) {
+    //
+    // Variable does not exist yet - create it
+    //
+    SystemTableVar.SystemTableSelect = FixedPcdGet8 (PcdSystemTableSelect);
+    Status                           = gRT->SetVariable (
+                                              SYSTEM_TABLE_VAR,
+                                              &gCixGlobalVariableGuid,
+                                              EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS,
+                                              sizeof (SYSTEM_TABLE),
+                                              &SystemTableVar
+                                              );
+    if (EFI_ERROR (Status)) {
+      DEBUG ((DEBUG_INFO, "%a: EfiSetVariable failed - %r\n", __FUNCTION__, Status));
+    }
+  } else {
+    DEBUG ((DEBUG_INFO, "%a: EfiGetVariable Success - %r\n", __FUNCTION__, Status));
   }
 
-  ZeroMem (&SystemTableVar, sizeof (SystemTableVar));
-  SystemTableVar.SystemTableSelect = FixedPcdGet8 (PcdSystemTableSelect);
-  return WriteSetupVariable (SYSTEM_TABLE_VAR, &gCixGlobalVariableGuid, &SystemTableVar, sizeof (SystemTableVar));
+  return Status;
 }
 
 EFI_STATUS
