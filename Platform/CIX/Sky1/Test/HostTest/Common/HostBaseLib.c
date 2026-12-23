@@ -66,18 +66,6 @@ WriteUnaligned32 (
   return Value;
 }
 
-UINT64
-EFIAPI
-WriteUnaligned64 (
-  OUT UINT64  *Buffer,
-  IN  UINT64  Value
-  )
-{
-  WriteUnaligned32 ((UINT32 *)Buffer, (UINT32)Value);
-  WriteUnaligned32 ((UINT32 *)Buffer + 1, (UINT32)(Value >> 32));
-  return Value;
-}
-
 BOOLEAN
 EFIAPI
 IsZeroBuffer (
