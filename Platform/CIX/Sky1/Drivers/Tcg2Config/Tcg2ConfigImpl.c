@@ -389,12 +389,6 @@ SaveTcg2PpRequest (
   UINT32      ReturnCode;
   EFI_STATUS  Status;
 
-  // SET_PCR_BANKS needs its bank mask: stage it and submit with the parameter.
-  if (PpRequest == TCG2_PHYSICAL_PRESENCE_SET_PCR_BANKS) {
-    mCurrentPpRequest = PpRequest;
-    return EFI_SUCCESS;
-  }
-
   ReturnCode = Tcg2PhysicalPresenceLibSubmitRequestToPreOSFunction (PpRequest, 0);
   if (ReturnCode == TCG_PP_SUBMIT_REQUEST_TO_PREOS_SUCCESS) {
     mCurrentPpRequest = PpRequest;
@@ -459,24 +453,16 @@ SaveTcg2PCRBanksRequest (
 {
   UINT32      ReturnCode;
   EFI_STATUS  Status;
-  UINT32      Desired;
 
-  Desired = mTcg2ConfigPrivateDate->PCRBanksDesired;
   if (Enable) {
-    Desired |= (0x1 << PCRBankIndex);
+    mTcg2ConfigPrivateDate->PCRBanksDesired |= (0x1 << PCRBankIndex);
   } else {
-    Desired &= ~(0x1 << PCRBankIndex);
+    mTcg2ConfigPrivateDate->PCRBanksDesired &= ~(0x1 << PCRBankIndex);
   }
 
-  // Offer only banks Tcg2Dxe can measure; keep the live selection unless the request is queued.
-  if ((Desired == 0) || ((Desired & ~mTcg2ConfigPrivateDate->ProtocolCapability.HashAlgorithmBitmap) != 0)) {
-    return EFI_INVALID_PARAMETER;
-  }
-
-  ReturnCode = Tcg2PhysicalPresenceLibSubmitRequestToPreOSFunction (TCG2_PHYSICAL_PRESENCE_SET_PCR_BANKS, Desired);
+  ReturnCode = Tcg2PhysicalPresenceLibSubmitRequestToPreOSFunction (TCG2_PHYSICAL_PRESENCE_SET_PCR_BANKS, mTcg2ConfigPrivateDate->PCRBanksDesired);
   if (ReturnCode == TCG_PP_SUBMIT_REQUEST_TO_PREOS_SUCCESS) {
-    mTcg2ConfigPrivateDate->PCRBanksDesired = Desired;
-    Status                                  = EFI_SUCCESS;
+    Status = EFI_SUCCESS;
   } else if (ReturnCode == TCG_PP_SUBMIT_REQUEST_TO_PREOS_GENERAL_FAILURE) {
     Status = EFI_OUT_OF_RESOURCES;
   } else if (ReturnCode == TCG_PP_SUBMIT_REQUEST_TO_PREOS_NOT_IMPLEMENTED) {
