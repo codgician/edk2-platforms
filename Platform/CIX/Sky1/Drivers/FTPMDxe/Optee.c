@@ -27,7 +27,8 @@
 #define OPTEE_SMC_RPC_FREE                   2
 #define OPTEE_SMC_RPC_FOREIGN_INTR           4
 #define OPTEE_SMC_RPC_CMD                    5
-#define OPTEE_RPC_MAX_CALLS                  1024
+// Every 10 ms timer tick also returns here: 80 s, longer than any TPM command.
+#define OPTEE_RPC_MAX_CALLS                  8192
 #define ABANDONED                            "FTPMDxe: OP-TEE thread abandoned\r\n"
 
 #define OPTEE_MSG_ATTR_VALUE_INPUT  0x1
