@@ -547,11 +547,12 @@ PlatformSetupVariableInit (
                   &VarSize,
                   &PlatformSetupVar
                   );
-  if (EFI_ERROR (Status)) {
+  // On error VarSize is the stored size, which other firmware may have chosen.
+  if (EFI_ERROR (Status) || (VarSize != sizeof (PLATFORM_SETUP_DATA))) {
     //
     // Variable does not exist yet - create it
     //
-    ZeroMem (&PlatformSetupVar, VarSize);
+    ZeroMem (&PlatformSetupVar, sizeof (PLATFORM_SETUP_DATA));
     ConstructSetupVariable (&PlatformSetupVar);
 
     Status = gRT->SetVariable (
@@ -589,8 +590,8 @@ NetworkStackVariableInit (
                   &VarSize,
                   &NetworkStack
                   );
-  if (EFI_ERROR (Status)) {
-    ZeroMem (&NetworkStack, VarSize);
+  if (EFI_ERROR (Status) || (VarSize != sizeof (NETWORK_STACK))) {
+    ZeroMem (&NetworkStack, sizeof (NETWORK_STACK));
     //
     // Variable does not exist yet - create it
     //
@@ -635,7 +636,7 @@ SystemTableVariableInit (
                   &SystemTableVar
                   );
 
-  if (EFI_ERROR (Status)) {
+  if (EFI_ERROR (Status) || (VarSize != sizeof (SYSTEM_TABLE))) {
     //
     // Variable does not exist yet - create it
     //
@@ -644,7 +645,7 @@ SystemTableVariableInit (
                                               SYSTEM_TABLE_VAR,
                                               &gCixGlobalVariableGuid,
                                               EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS,
-                                              VarSize,
+                                              sizeof (SYSTEM_TABLE),
                                               &SystemTableVar
                                               );
     if (EFI_ERROR (Status)) {
