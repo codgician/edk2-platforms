@@ -608,6 +608,12 @@
   gCixPlatformTokenSpaceGuid.PcdRamdiskEnable|TRUE
 !endif
 
+!if $(DTPM_SUPPORT) == TRUE || $(FTPM_SUPPORT) == TRUE
+  # FirmwareMeasureDxe logs EV_EFI_PLATFORM_FIRMWARE_BLOB2 events, which the
+  # PFP errata 1.05 introduced; the event log header declares this revision.
+  gEfiMdeModulePkgTokenSpaceGuid.PcdTcgPfpMeasurementRevision|105
+!endif
+
 [PcdsPatchableInModule]
   gEfiMdeModulePkgTokenSpaceGuid.PcdSerialClockRate|500000000
 !if $(TARGET) == RELEASE
@@ -1096,4 +1102,6 @@ ShellPkg/DynamicCommand/HttpDynamicCommand/HttpDynamicCommand.inf {
       NULL|SecurityPkg/Library/HashInstanceLibSha384/HashInstanceLibSha384.inf
   }
   Platform/CIX/Sky1/Drivers/Tcg2Config/Tcg2ConfigDxe.inf
+  # PCR0 measurement of the extracted firmware volumes; see the driver.
+  Platform/CIX/Sky1/Drivers/FirmwareMeasureDxe/FirmwareMeasureDxe.inf
 !endif
