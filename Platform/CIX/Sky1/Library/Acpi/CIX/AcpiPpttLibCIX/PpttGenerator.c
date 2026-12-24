@@ -35,7 +35,7 @@
   topology information
 */
 GET_OBJECT_LIST (
-  EObjNameSpaceCix,
+  EObjNameSpaceOem,
   ECixObjCpuTopoInfo,
   CM_CIX_CPU_TOPO_INFO
   );
