@@ -46,7 +46,6 @@ CixFirmwareUpdateInitialize (
   UINT32  dwflag
   )
 {
-  UINT16           ReturnCode;
   UINT32           HeaderSize, EntriesLength;
   FIRMWARE_HEADER  *pCixNewImageFwHeader;
   FIRMWARE_HEADER  *pCixOnboardFwHeader;
@@ -75,7 +74,7 @@ CixFirmwareUpdateInitialize (
       IsOtaPackage    = FALSE;
       pFirmwareHeader = pNewFirmwareImage + FIRMWARE_HEADER_OFFSET;
     } else {
-      ReturnCode = FIRMWARE_RET_ERR_HEADER;
+      return FIRMWARE_RET_ERR_HEADER;
     }
   }
 
@@ -134,7 +133,8 @@ CixFirmwareUpdateInitialize (
   CixFlashReadWrapper (FIRMWARE_HEADER_OFFSET, FlashBlockSize, pBuff);
 
   if (((FIRMWARE_HEADER *)pBuff)->Signature != FIRMWARE_HEADER_SIGNATURE) {
-    ReturnCode = FIRMWARE_RET_ERR_HEADER;
+    FreePool (pBuff);
+    return FIRMWARE_RET_ERR_HEADER;
   }
 
   HeaderSize          = sizeof (FIRMWARE_HEADER) + (((FIRMWARE_HEADER *)pBuff)->EntryCount - 1) * sizeof (FIRMWARE_ENTRY);
