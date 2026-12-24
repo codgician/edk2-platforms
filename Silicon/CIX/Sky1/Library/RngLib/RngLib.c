@@ -10,7 +10,33 @@
 
 #include <Library/DebugLib.h>
 #include <Library/RngLib.h>
-#include <Library/TrngLib.h>
+#include <Library/BaseMemoryLib.h>
+#include <Library/MailBoxLib.h>
+
+/** Replaces the binary TrngLib, which reports success without random bytes on some failures. **/
+STATIC
+EFI_STATUS
+GenerateRandomNumbers (
+  OUT UINT8  *Rand,
+  IN  UINTN  Size
+  )
+{
+  MBOX_TRNG_PARAMETER  Params;
+  MBOX_TRNG_RESPONSE   Response;
+  EFI_STATUS           Status;
+
+  // MboxGetTrng can succeed without writing Response; ErrCode tells.
+  ZeroMem (&Response, sizeof (Response));
+  Response.ErrCode = MAX_UINT32;
+  Params.TrngLen   = (UINT32)Size;
+  Status           = MboxGetTrng (&Params, &Response);
+  if (EFI_ERROR (Status) || (Response.ErrCode != 0) || (Response.TrngLen < Size)) {
+    return EFI_DEVICE_ERROR;
+  }
+
+  CopyMem (Rand, Response.Trng, Size);
+  return EFI_SUCCESS;
+}
 
 /**
   Generates a 16-bit random number.
