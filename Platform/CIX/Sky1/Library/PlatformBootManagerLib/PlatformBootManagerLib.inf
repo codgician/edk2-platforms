@@ -56,6 +56,7 @@
   UefiRuntimeServicesTableLib
   PostCodeLib
   Tcg2PhysicalPresenceLib
+  Tpm2CommandLib
 
 [FeaturePcd]
   gEfiMdePkgTokenSpaceGuid.PcdUgaConsumeSupport
@@ -70,6 +71,7 @@
   gEfiMdePkgTokenSpaceGuid.PcdDefaultTerminalType
   gCixPlatformTokenSpaceGuid.PcdRegisterBootShellSupport
   gCixPlatformTokenSpaceGuid.PcdLinuxBootSelectSupport
+  gCixPlatformTokenSpaceGuid.PcdFTPMSupport
 
 [Pcd]
   gEfiMdePkgTokenSpaceGuid.PcdPlatformBootTimeOut
@@ -109,3 +111,6 @@
   gEfiSimpleFileSystemProtocolGuid
   gEsrtManagementProtocolGuid
   gPlatformBootManagerProtocolGuid
+  gEdkiiTpm2TransportProtocolGuid
+  gEfiSerialIoProtocolGuid
+  gEfiTcg2ProtocolGuid

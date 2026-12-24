@@ -37,6 +37,10 @@
 #include <Guid/SerialPortLibVendor.h>
 #include <Library/CixPostCodeLib.h>
 #include <Library/Tcg2PhysicalPresenceLib.h>
+#include <Library/Tpm2CommandLib.h>
+#include <Protocol/SerialIo.h>
+#include <Protocol/Tcg2Protocol.h>
+#include <Protocol/Tpm2Transport.h>
 #include <PlatformSetupVar.h>
 #include "PlatformBm.h"
 
@@ -806,6 +810,113 @@ RegisterIsoDebianBootOption (
   FreePool (FilePath);
 }
 
+STATIC BOOLEAN  mEndOfDxeSignaled;
+
+/** EndOfDxe handlers expect one notification; a PP prompt may signal it early. **/
+STATIC
+VOID
+PlatformSignalEndOfDxe (
+  VOID
+  )
+{
+  if (!mEndOfDxeSignaled) {
+    mEndOfDxeSignaled = TRUE;
+    EfiEventGroupSignal (&gEfiEndOfDxeEventGroupGuid);
+  }
+}
+
+/**
+  Join the built-in serial terminal, GOPs and SoC USB keyboards to the console
+  splitter, so that a PP prompt or the TPM warning reaches a local operator.
+
+  The SoC USB host drivers register their controllers from EndOfDxe, so it is
+  signaled first; PCI is not connected yet, so no option ROM runs. ConPlatform
+  admits a device only if ConIn or ConOut names it, hence the registrations.
+**/
+STATIC
+VOID
+PlatformConnectLocalConsoles (
+  VOID
+  )
+{
+  EFI_DEVICE_PATH_PROTOCOL  *Remaining;
+  EFI_HANDLE                Serial;
+
+  PlatformSignalEndOfDxe ();
+  CopyGuid (&mSerialConsole.TermType.Guid, &gEfiTtyTermGuid);
+  EfiBootManagerUpdateConsoleVariable (ConIn, (EFI_DEVICE_PATH_PROTOCOL *)&mUsbKeyboard, NULL);
+  EfiBootManagerUpdateConsoleVariable (ConIn, (EFI_DEVICE_PATH_PROTOCOL *)&mSerialConsole, NULL);
+  EfiBootManagerUpdateConsoleVariable (ConOut, (EFI_DEVICE_PATH_PROTOCOL *)&mSerialConsole, NULL);
+  EfiBootManagerUpdateConsoleVariable (ErrOut, (EFI_DEVICE_PATH_PROTOCOL *)&mSerialConsole, NULL);
+  FilterAndProcess (&gEfiGraphicsOutputProtocolGuid, NULL, AddOutput);
+
+  Remaining = (EFI_DEVICE_PATH_PROTOCOL *)&mSerialConsole;
+  if (!EFI_ERROR (gBS->LocateDevicePath (&gEfiSerialIoProtocolGuid, &Remaining, &Serial)) &&
+      (Remaining == &mSerialConsole.TermType.Header))
+  {
+    // Recursion also starts ConPlatform and ConSplitter on the terminal child.
+    gBS->ConnectController (Serial, NULL, Remaining, TRUE);
+  }
+
+  FilterAndProcess (&gEfiGraphicsOutputProtocolGuid, NULL, Connect);
+  // UsbBus connects every device, including keyboards behind hubs.
+  FilterAndProcess (&gEdkiiNonDiscoverableDeviceProtocolGuid, IsUsbHost, Connect);
+}
+
+/**
+  Before any code outside the firmware volumes runs: process physical presence
+  and disable the platform hierarchy for this boot. If the TPM is not healthy,
+  revoke it, warn on every local console and continue without it.
+**/
+STATIC
+VOID
+PlatformTpmBootGate (
+  VOID
+  )
+{
+  EDKII_TPM2_TRANSPORT_PROTOCOL     *Tpm;
+  EFI_TCG2_PROTOCOL                 *Tcg2;
+  EFI_TCG2_BOOT_SERVICE_CAPABILITY  Capability;
+  CONST CHAR8                       *Reason;
+  INT32                             Attribute;
+
+  Capability.Size           = sizeof (Capability);
+  Capability.TPMPresentFlag = FALSE;
+  if (EFI_ERROR (gBS->LocateProtocol (&gEdkiiTpm2TransportProtocolGuid, NULL, (VOID **)&Tpm))) {
+    Tpm    = NULL;
+    Reason = "the fTPM driver did not start";
+  } else if (Tpm->Failure != NULL) {
+    Reason = Tpm->Failure;
+  } else if (EFI_ERROR (gBS->LocateProtocol (&gEfiTcg2ProtocolGuid, NULL, (VOID **)&Tcg2)) ||
+             EFI_ERROR (Tcg2->GetCapability (Tcg2, &Capability)) || !Capability.TPMPresentFlag)
+  {
+    Reason = "Tcg2 reports no TPM";
+  } else {
+    if (Tcg2PhysicalPresenceLibNeedUserConfirm ()) {
+      PlatformConnectLocalConsoles ();
+    }
+
+    Tcg2PhysicalPresenceLibProcessRequest (NULL);
+    if (!EFI_ERROR (Tpm2HierarchyControl (TPM_RH_PLATFORM, NULL, TPM_RH_PLATFORM, NO))) {
+      return;
+    }
+
+    Reason = "the platform hierarchy could not be disabled";
+  }
+
+  if (Tpm != NULL) {
+    Tpm->Revoke (Tpm, Reason);
+    Reason = Tpm->Failure;
+  }
+
+  PlatformConnectLocalConsoles ();
+  Attribute = gST->ConOut->Mode->Attribute;
+  gST->ConOut->SetAttribute (gST->ConOut, EFI_TEXT_ATTR (EFI_LIGHTRED, EFI_BLACK));
+  Print (L"\r\nWARNING: TPM disabled for this boot: %a. This boot is not measured.\r\n\r\n", Reason);
+  gST->ConOut->SetAttribute (gST->ConOut, (UINTN)Attribute);
+  gBS->Stall (5 * 1000 * 1000);
+}
+
 //
 // BDS Platform Functions
 //
@@ -832,6 +943,10 @@ PlatformBootManagerBeforeConsole (
   UINTN                     Index;
   EFI_DEVICE_PATH_PROTOCOL  *ConDevicePath;
 
+  if (FixedPcdGetBool (PcdFTPMSupport)) {
+    PlatformTpmBootGate ();
+  }
+
   if (PcdGetBool (PcdAndroidBoot) == FALSE) {
     RegisterIsoDebianBootOption (ISO_DEBIAN_BOOT_FILE_NAME);
   }
@@ -839,7 +954,7 @@ PlatformBootManagerBeforeConsole (
   //
   // Signal EndOfDxe PI Event
   //
-  EfiEventGroupSignal (&gEfiEndOfDxeEventGroupGuid);
+  PlatformSignalEndOfDxe ();
 
   //
   // Dispatch deferred images after EndOfDxe event.
@@ -938,7 +1053,9 @@ PlatformBootManagerBeforeConsole (
   //
   // Process TPM PPI request; this may require keyboard input
   //
-  Tcg2PhysicalPresenceLibProcessRequest (NULL);
+  if (!FixedPcdGetBool (PcdFTPMSupport)) {
+    Tcg2PhysicalPresenceLibProcessRequest (NULL);
+  }
 
   //
   // Register platform-specific boot options and keyboard shortcuts.
