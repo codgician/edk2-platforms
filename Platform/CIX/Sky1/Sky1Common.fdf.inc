@@ -388,6 +388,5 @@
   !endif
   INF Platform/CIX/Sky1/Drivers/TPMVariableDxe/TPMVariableDxe.inf
   INF SecurityPkg/Tcg/Tcg2Dxe/Tcg2Dxe.inf
-  INF Platform/CIX/Sky1/Drivers/Tcg2Acpi/Tcg2Acpi.inf
   INF Platform/CIX/Sky1/Drivers/Tcg2Config/Tcg2ConfigDxe.inf
 !endif
